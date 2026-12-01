@@ -15,6 +15,9 @@ env/
 !比赛读码/out/.gitkeep
 !比赛识物/out/.gitkeep
 
+# 兜底：任何层级的 out 目录（都是运行产物）
+out/
+
 # ===== 临时文件与日志 =====
 *.log
 *.tmp
