@@ -10,7 +10,37 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-FONT_PATH = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+FONT_PATH = None  # 具体路径在下面 find_cjk_font() 里探测
+
+# ── 中文字体自动探测：不同机器装的字体不一样，按候选列表找第一个存在的 ──
+_FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",       # Ubuntu 笔记本
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",       # 装了 fonts-noto-cjk 的 Debian
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttf",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",    # 树莓派默认自带，中文全覆盖
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+]
+
+
+def find_cjk_font():
+    """返回一个能显示中文的字体路径；实在没有就问 fontconfig，再没有返回 None。"""
+    for _p in _FONT_CANDIDATES:
+        if os.path.exists(_p):
+            return _p
+    try:
+        import subprocess
+        _out = subprocess.run(["fc-match", "-f", "%{file}", ":lang=zh"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+        if _out and os.path.exists(_out):
+            return _out
+    except Exception:
+        pass
+    return None
+
+
+FONT_PATH = find_cjk_font()
 
 # 六种物料的颜色（RGB）。值是"标准色"，实际比赛现场会有色差，识别靠的是它们之间的相对关系。
 COLOR_RGB = {
@@ -35,7 +65,9 @@ LABEL_BGR = {
 
 def font(size):
     """取一个中文字体（同一个字体会被反复用到，加个小缓存）。"""
-    return _FONT_CACHE.setdefault(size, ImageFont.truetype(FONT_PATH, size))
+    if FONT_PATH:
+        return _FONT_CACHE.setdefault(size, ImageFont.truetype(FONT_PATH, size))
+    return ImageFont.load_default()
 
 
 _FONT_CACHE = {}

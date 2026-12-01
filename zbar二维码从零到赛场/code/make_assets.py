@@ -23,7 +23,37 @@ os.makedirs(ASSETS, exist_ok=True)
 TASK_CODE = "156+123+516+231"
 
 # 中文字体（用来在图片上写说明文字，不带中文字体的话会画成方块）
-CJK_FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+CJK_FONT = None  # 具体路径在下面探测
+
+# ── 中文字体自动探测：不同机器装的字体不一样，按候选列表找第一个存在的 ──
+_FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",       # Ubuntu 笔记本
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",       # 装了 fonts-noto-cjk 的 Debian
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttf",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",    # 树莓派默认自带，中文全覆盖
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+]
+
+
+def find_cjk_font():
+    """返回一个能显示中文的字体路径；实在没有就问 fontconfig，再没有返回 None。"""
+    for _p in _FONT_CANDIDATES:
+        if os.path.exists(_p):
+            return _p
+    try:
+        import subprocess
+        _out = subprocess.run(["fc-match", "-f", "%{file}", ":lang=zh"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+        if _out and os.path.exists(_out):
+            return _out
+    except Exception:
+        pass
+    return None
+
+
+CJK_FONT = find_cjk_font() or CJK_FONT
 
 
 def font(size):
