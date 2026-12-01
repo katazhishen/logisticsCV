@@ -36,6 +36,25 @@ import os as _os
 os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")
 _os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")  # 探测摄像头时别刷屏
 
+# ── 自动补上显示环境（必须在 import cv2 之前执行）──
+# 从 SSH / VS Code 终端进来时没有 DISPLAY，cv2 的 Qt 后端连不上 X 会直接 abort()
+# —— 那是个 C++ 层终止，Python 的 try/except 抓不住。所以只能提前把环境补好。
+def _auto_display():
+    """本机有 X 显示（Xwayland 的 :0）就自动设置 DISPLAY/XAUTHORITY。"""
+    if os.environ.get("DISPLAY"):
+        return
+    import glob as _glob
+    if not _glob.glob("/tmp/.X11-unix/X*"):
+        return                              # 真的没有图形界面，保持原样
+    os.environ["DISPLAY"] = ":0"
+    _xauth = os.path.expanduser("~/.Xauthority")
+    if os.path.exists(_xauth):
+        os.environ.setdefault("XAUTHORITY", _xauth)
+    print("[提示] 没有 DISPLAY，自动补上 DISPLAY=:0（SSH 里也能弹窗）")
+
+
+_auto_display()
+
 import cv2
 import numpy as np
 
@@ -499,6 +518,10 @@ def main():
     # 会报 NULL window handler 直接崩（实测踩到）。中文标题用 setWindowTitle 单独设。
     win_name = "RaceQR"
     win_title = "比赛读码 (q=exit space=freeze s=save)"
+    # 没有 DISPLAY（纯 SSH、没插屏幕）时别让 Qt 直接 abort —— 自动降级成无窗口模式
+    if not args.no_window and not os.environ.get("DISPLAY"):
+        print("[提示] 没有可用的图形显示，自动切换到无窗口模式（--no-window）")
+        args.no_window = True
     show_window = not args.no_window
     # 画布 1070x480，但树莓派的小屏只有 800x480 —— 超出屏幕的部分会被切掉。
     # 所以这里探测屏幕尺寸，必要时整体缩放（WINDOW_NORMAL 才允许缩放）。
