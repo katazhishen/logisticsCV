@@ -24,6 +24,7 @@ import argparse
 import fcntl
 import os
 import struct
+import subprocess
 import sys
 import time
 import glob
@@ -49,7 +50,35 @@ from reader import RaceQRReader, save_read, WARP_SIZE, FOCAL_PX, CODE_W_MM  # no
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT, "out")
-FONT_PATH = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+# 中文字体：笔记本（Ubuntu）和树莓派（Debian）装的字体不一样，所以按候选列表找第一个存在的。
+# 都找不到就问 fontconfig；再找不到退回 PIL 自带字体（中文会变方框，但程序不崩）。
+_FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",       # Ubuntu 笔记本
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",       # 装了 fonts-noto-cjk 的 Debian
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttf",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",    # 树莓派默认自带，中文全覆盖
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",               # 文泉驿微米黑
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+]
+
+
+def _find_cjk_font():
+    """返回一个能显示中文的字体路径；实在没有就返回 None。"""
+    for p in _FONT_CANDIDATES:
+        if os.path.exists(p):
+            return p
+    try:                                       # 候选都不在，问系统要
+        out = subprocess.run(["fc-match", "-f", "%{file}", ":lang=zh"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        if out and os.path.exists(out):
+            return out
+    except Exception:
+        pass
+    return None
+
+
+FONT_PATH = _find_cjk_font()
 
 # ── 界面尺寸 ──
 CAM_W, CAM_H = 640, 480        # 左侧画面
@@ -59,7 +88,10 @@ WIN_W, WIN_H = CAM_W + RIGHT_W, max(CAM_H, PANEL_H)
 
 
 def _font(size):
-    return ImageFont.truetype(FONT_PATH, size)
+    """取字号为 size 的字体；没找到中文字体就退回 PIL 默认字体（程序不崩）。"""
+    if FONT_PATH:
+        return ImageFont.truetype(FONT_PATH, size)
+    return ImageFont.load_default()
 
 
 VIDIOC_QUERYCAP = 0x80685600
@@ -134,7 +166,10 @@ def open_camera(source, width=640, height=480):
     """打开摄像头。source 可以是 "/dev/video4"，也可以是数字 4（= /dev/video4）。"""
     if isinstance(source, int) or (isinstance(source, str) and source.isdigit()):
         source = f"/dev/video{int(source)}"
-    cap = cv2.VideoCapture(str(source))
+    # 必须显式指定 V4L2 后端。不指定时 OpenCV 会挑 GStreamer，
+    # 而 GStreamer 会按摄像头默认分辨率（这里 1280x720）出图，并且无视下面的 set() ——
+    # 实测同一台摄像头：GStreamer 给 1280x720，V4L2 才给我们要的 640x480。
+    cap = cv2.VideoCapture(str(source), cv2.CAP_V4L2)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
     if not cap.isOpened():
@@ -148,6 +183,28 @@ def open_camera(source, width=640, height=480):
             return cap
         time.sleep(0.08)
     cap.release()
+    return None
+
+
+def screen_size():
+    """探测显示器的可用分辨率（Wayland 下通过 Xwayland 的 xrandr 问）。
+    探测不到就返回 None，调用方按 1.0 倍处理。"""
+    import subprocess
+    for cmd in (["xrandr", "--current"], ["xdpyinfo"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+        except Exception:
+            continue
+        if not out:
+            continue
+        # xrandr: "   800x480      60.00*+"  /  xdpyinfo: "  dimensions:    800x480 pixels"
+        for line in out.splitlines():
+            line = line.strip()
+            if "*" in line or "dimensions:" in line:
+                import re
+                m = re.search(r"(\d{3,4})x(\d{3,4})", line)
+                if m:
+                    return int(m.group(1)), int(m.group(2))
     return None
 
 
@@ -358,6 +415,8 @@ def main():
     ap.add_argument("--demo", type=int, default=-1,
                     help="不用摄像头，合成画面演示：0/1/2 选哪张任务码")
     ap.add_argument("--no-window", action="store_true", help="不弹窗（无显示器自测用）")
+    ap.add_argument("--scale", type=float, default=0,
+                    help="窗口显示缩放（0=按屏幕自动，1=原始大小）")
     args = ap.parse_args()
 
     if args.list_cameras:
@@ -441,12 +500,25 @@ def main():
     win_name = "RaceQR"
     win_title = "比赛读码 (q=exit space=freeze s=save)"
     show_window = not args.no_window
+    # 画布 1070x480，但树莓派的小屏只有 800x480 —— 超出屏幕的部分会被切掉。
+    # 所以这里探测屏幕尺寸，必要时整体缩放（WINDOW_NORMAL 才允许缩放）。
+    disp_scale = args.scale
+    if disp_scale <= 0:
+        scr = screen_size() if show_window else None
+        if scr:
+            disp_scale = min(1.0, scr[0] / WIN_W, scr[1] / WIN_H)
+        else:
+            disp_scale = 1.0
     if show_window:
-        cv2.namedWindow(win_name, cv2.WINDOW_AUTOSIZE)
+        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
         try:
             cv2.setWindowTitle(win_name, win_title)
+            cv2.resizeWindow(win_name, int(WIN_W * disp_scale), int(WIN_H * disp_scale))
         except cv2.error:
             pass
+        if disp_scale < 0.999:
+            print(f"[提示] 屏幕比窗口小，画面按 {disp_scale:.2f} 倍缩放显示"
+                  f"（窗口 {WIN_W}x{WIN_H} → {int(WIN_W*disp_scale)}x{int(WIN_H*disp_scale)}）")
 
     available_indices = list(camera_list)
 
@@ -551,7 +623,12 @@ def main():
             canvas[0:CAM_H, 0:CAM_W] = display
             canvas[0:PANEL_H, CAM_W:WIN_W] = right
             if show_window:
-                cv2.imshow(win_name, canvas)
+                if disp_scale < 0.999:
+                    shown = cv2.resize(canvas, None, fx=disp_scale, fy=disp_scale,
+                                       interpolation=cv2.INTER_AREA)
+                else:
+                    shown = canvas
+                cv2.imshow(win_name, shown)
 
             n_done += 1
             if args.frames and n_done >= args.frames:
