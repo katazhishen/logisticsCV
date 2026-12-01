@@ -1,0 +1,310 @@
+"""实时标注主程序：摄像头画面 + 物料框 + 颜色 + 抓取顺序。
+
+画面分两半：
+  左边 640×480 —— 摄像头原图，每个物料画旋转框 + 颜色 + 序号徽标
+  右边 430×480 —— 任务单（读码程序读到的任务码），和这一帧数到的物料清单
+
+按键：q / ESC 退出，空格 定帧/解除，s 存一张带标注的快照，r 重新确认
+没有摄像头也能玩：--demo 会用 make_samples 合成"转盘在转"的画面。
+
+用法：
+  python run_camera.py --demo                  # 合成画面演示（推荐第一次跑这个）
+  python run_camera.py --cam 0                 # 真摄像头
+  python run_camera.py --cam 0 --task ../比赛读码/out/latest.json
+  python run_camera.py --image samples/scene_04.png --task-code "156+123+516+231"
+"""
+
+import argparse
+import json
+import os
+import time
+
+import cv2
+import numpy as np
+
+import block_detect as bd
+import make_samples as ms
+import viz
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.join(ROOT, "out")
+
+VIDEO_W, VIDEO_H = 640, 480
+PANEL_W = 430
+# 窗口名用纯 ASCII（Qt 后端对中文窗口名支持不全），中文标题在下面单独设
+WIN = "BlockDetect"
+WIN_TITLE = "比赛识物  (q=quit  space=freeze  s=snapshot  r=reset)"
+
+# 面板里用的字体颜色（RGB）
+C_TITLE = (245, 245, 250)
+C_DIM = (150, 150, 165)
+C_GOOD = (120, 220, 140)
+C_WARN = (250, 200, 90)
+C_TASK = (110, 230, 250)
+
+
+class DemoSource:
+    """合成一个"转盘在转"的视频：每帧把物料绕中心多转一点。"""
+
+    def __init__(self, colors, n_frames=60, colorcast=None):
+        self.frames = []
+        for i in range(n_frames):
+            orbit = 360.0 * i / n_frames          # 一圈正好转完，循环时无缝
+            frame, infos = ms.make_scene(list(colors), orbit_deg=orbit,
+                                         seed=7 + i, colorcast=colorcast)
+            self.frames.append((frame, infos))
+        self.i = 0
+        self.truth = [info["color"] for info in self.frames[0][1]]
+
+    def read(self):
+        """取下一帧（和 cv2.VideoCapture.read() 一样的接口：返回 (ok, frame)）。"""
+        frame, _ = self.frames[self.i % len(self.frames)]
+        self.i += 1
+        return True, frame.copy()
+
+    def release(self):
+        pass
+
+
+class CameraSource:
+    """普通摄像头（本机 0 和 3 是 640×480，1 和 2 是 360×360）。"""
+
+    def __init__(self, index=0, width=VIDEO_W, height=VIDEO_H):
+        self.cap = cv2.VideoCapture(index)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"打不开摄像头 {index}")
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # 只留最新一帧，避免画面延迟越攒越多
+
+    def read(self):
+        return self.cap.read()
+
+    def release(self):
+        self.cap.release()
+
+
+# ────────────────────────── 画图 ──────────────────────────
+def draw_video(frame, blocks, plate_info, fps, ms_used):
+    """在画面那一半上画框、颜色、序号，左上角写状态条。"""
+    vis = frame.copy()
+    center, radius = plate_info.get("plate") or (0, 0), plate_info.get("radius", 0)
+    if radius:
+        cv2.circle(vis, center, radius, (90, 90, 90), 1, cv2.LINE_AA)
+        cv2.drawMarker(vis, center, (255, 200, 0), cv2.MARKER_CROSS, 14, 1)
+
+    texts = []
+    pc = np.array(center, np.float32)
+    for b in blocks:
+        color = viz.LABEL_BGR.get(b.color, (255, 255, 255))
+        # 旋转框比轴对齐框贴合物料（物料在转盘上是斜着摆的）
+        rect = b.rect if b.rect else ((b.center[0], b.center[1]), (b.size_px, b.size_px), b.angle)
+        box = cv2.boxPoints(rect).astype(np.int32)
+        cv2.polylines(vis, [box], True, color, 2, cv2.LINE_AA)
+
+        # 标注往"转盘外侧"放：物料是绕中心散开的，往外让开就不会互相压字
+        d = np.array(b.center, np.float32) - pc
+        d = d / (np.linalg.norm(d) + 1e-6)
+        out_pt = np.array(b.center, np.float32) + d * (b.size_px / 2.0 + 16.0)
+        # 序号徽标：任务码里第几个抓；没在任务里就显示颜色编号
+        tag = b.order if b.order else bd.COLOR_CODE.get(b.color, 0)
+        viz.badge(vis, out_pt, tag, color, radius=14)
+        # 颜色名写在徽标外侧
+        anchor = "lm" if d[0] >= 0 else "rm"
+        texts.append((b.color, (float(out_pt[0] + (20 if d[0] >= 0 else -20)), float(out_pt[1])),
+                      22, tuple(int(v) for v in color[::-1]), anchor))
+
+    # 状态条：ASCII 用 cv2 写（快），中文统一走一次 PIL
+    cv2.rectangle(vis, (0, 0), (VIDEO_W, 30), (18, 18, 24), -1)
+    cv2.putText(vis, f"FPS {fps:5.1f}   detect {ms_used:5.1f} ms   blocks {len(blocks)}",
+                (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 230, 210), 1, cv2.LINE_AA)
+    viz.put_texts(vis, texts)
+    return vis
+
+
+def draw_panel(task, blocks, fps, ms_used, plate_r, note=None):
+    """右侧面板：任务单 + 这一帧的物料清单。"""
+    lines = [("比赛识物 · 物料识别", 22, C_TITLE)]
+    if task:
+        lines.append((f"任务码 {task['raw']}", 26, C_TASK))
+        lines.append(("第一批 " + " → ".join(task["batch1"]), 18, C_GOOD))
+        lines.append(("第二批 " + " → ".join(task["batch2"]), 18, C_GOOD))
+    else:
+        lines.append(("没有任务码（只看颜色）", 18, C_WARN))
+        lines.append(("用 --task 或 --task-code 传入", 16, C_DIM))
+
+    lines.append(("─" * 16, 14, C_DIM))
+    lines.append((f"画面物料 {len(blocks)} 个", 20, C_TITLE))
+    if blocks:
+        for b in blocks:
+            order = f"第{b.order}个" if b.order else "未在任务中"
+            batch = f"批{b.batch}" if b.batch else ""
+            lines.append((f"{b.color}({bd.COLOR_CODE.get(b.color, 0)}) "
+                          f"{bd.MATERIAL.get(b.color, '?')} {batch}{order}", 17, C_TITLE))
+            lines.append((f"   中心({int(b.center[0])},{int(b.center[1])}) "
+                          f"边长{b.size_px:.0f}px 置信{b.conf:.2f}", 14, C_DIM))
+    else:
+        lines.append(("把物料放到转盘上…", 17, C_DIM))
+
+    if note:
+        lines.append((note, 16, C_WARN))
+    lines.append(("─" * 16, 14, C_DIM))
+    lines.append((f"帧率 {fps:.1f}  识别 {ms_used:.1f} ms  转盘 R={plate_r}", 14, C_DIM))
+    lines.append(("空格定帧  s存图  r重来  q退出", 14, C_DIM))
+    return viz.text_panel(lines, PANEL_W, VIDEO_H)
+
+
+def compose(left, right):
+    """把画面和面板拼成一张窗口图。"""
+    return np.hstack([left, right])
+
+
+# ────────────────────────── 主循环 ──────────────────────────
+def build_source(args):
+    """按命令行决定画面从哪来。"""
+    if args.image:
+        img = cv2.imread(args.image)
+        if img is None:
+            raise SystemExit(f"读不到图片：{args.image}")
+        return [img], f"图片 {os.path.basename(args.image)}"
+    if args.demo:
+        colors = args.demo_colors
+        src = DemoSource(colors, colorcast=(1.06, 1.0, 0.92) if args.colorcast else None)
+        return src, f"合成画面 {len(src.frames)} 帧（物料 { '/'.join(src.truth) }）"
+    return CameraSource(args.cam, args.width, args.height), f"摄像头 {args.cam}"
+
+
+def main():
+    ap = argparse.ArgumentParser(description="比赛识物：实时标注物料颜色与抓取顺序")
+    ap.add_argument("--cam", type=int, default=0, help="摄像头编号（本机 0/3 是 640x480）")
+    ap.add_argument("--width", type=int, default=VIDEO_W)
+    ap.add_argument("--height", type=int, default=VIDEO_H)
+    ap.add_argument("--demo", action="store_true", help="用合成画面演示（不需要摄像头）")
+    ap.add_argument("--demo-colors", type=str, default="红,黄,浅蓝",
+                    help="演示画面的三种物料颜色")
+    ap.add_argument("--colorcast", action="store_true", help="演示画面加灯光偏黄")
+    ap.add_argument("--image", type=str, help="只处理一张图片")
+    ap.add_argument("--task", type=str, help="任务码 JSON（读码程序的 latest.json）")
+    ap.add_argument("--task-code", type=str, help="直接给任务码，如 156+123+516+231")
+    ap.add_argument("--json", type=str, help="把这一帧的识别结果写成 JSON")
+    ap.add_argument("--frames", type=int, default=0, help="跑够多少帧就退出（0=一直跑）")
+    ap.add_argument("--no-window", action="store_true", help="不弹窗（远程/无人值守）")
+    ap.add_argument("--snapshot", type=str, help="退出前把最后一帧存成图片")
+    args = ap.parse_args()
+    args.demo_colors = [c.strip() for c in args.demo_colors.split(",") if c.strip()]
+
+    # ── 任务码：优先级 task-code > task 文件 > 没有 ──
+    task, task_err = None, None
+    if args.task_code:
+        try:
+            task = bd.parse_taskcode(args.task_code)
+        except ValueError as e:
+            task_err = str(e)
+    elif args.task:
+        try:
+            task = bd.load_task(args.task)
+        except (OSError, ValueError, KeyError) as e:
+            task_err = f"任务码读不出来：{e}"
+
+    detector = bd.BlockDetector()
+    source, src_name = build_source(args)
+    is_list = isinstance(source, list)
+    print(f"[画面来源] {src_name}")
+    print(f"[任务码] {task['raw'] if task else (task_err or '未提供')}")
+
+    if not args.no_window:
+        cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
+        try:
+            cv2.setWindowTitle(WIN, WIN_TITLE)
+        except cv2.error:
+            pass
+
+    frozen, frame_i, snap_i = False, 0, 0
+    fps, ms_used, last_t = 0.0, 0.0, time.perf_counter()
+    last_vis, last_blocks, last_task = None, [], task
+    try:
+        while True:
+            if is_list:                            # --image：只跑一遍
+                if frame_i >= len(source):
+                    break
+                frame = source[frame_i]
+            else:
+                ok, frame = source.read()
+                if not ok:
+                    print("[警告] 这一帧没读到，跳过")
+                    continue
+
+            t0 = time.perf_counter()
+            blocks, info = detector.detect(frame)
+            blocks = bd.annotate_order(blocks, task)
+            ms_used = (time.perf_counter() - t0) * 1000
+            now = time.perf_counter()
+            fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)      # 指数平滑，数字不跳
+            last_t = now
+
+            left = draw_video(frame, blocks, info, fps, ms_used)
+            if frozen and last_vis is not None:
+                vis = last_vis                            # 定帧：画面不再刷新
+            else:
+                panel = draw_panel(task, blocks, fps, ms_used, info.get("radius", 0),
+                                   note="已定帧（空格解除）" if frozen else None)
+                vis = compose(left, panel)
+                last_vis, last_blocks, last_task = vis, blocks, task
+
+            if not args.no_window:
+                cv2.imshow(WIN, vis)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                if key == ord(" "):
+                    frozen = not frozen
+                    print("[定帧]" if frozen else "[解除定帧]")
+                elif key == ord("s"):
+                    os.makedirs(OUT_DIR, exist_ok=True)
+                    path = os.path.join(OUT_DIR, f"label_{time.strftime('%H%M%S')}_{snap_i}.png")
+                    cv2.imwrite(path, vis)
+                    snap_i += 1
+                    print(f"[存图] {path}")
+                elif key == ord("r"):
+                    frozen = False
+                    print("[重来] 已解除定帧")
+
+            frame_i += 1
+            if args.frames and frame_i >= args.frames:
+                break
+    except KeyboardInterrupt:
+        print("\n[中断] 收到 Ctrl+C")
+    finally:
+        if not is_list:
+            source.release()
+        if not args.no_window:
+            cv2.destroyAllWindows()
+
+    # ── 收尾：落盘 + 打印这一轮的成果 ──
+    print(f"\n[统计] 处理 {frame_i} 帧，最后一帧识别到 {len(last_blocks)} 个物料，"
+          f"耗时 {ms_used:.1f} ms")
+    if last_blocks:
+        for b in last_blocks:
+            print(f"  {b.color:3s} 编号{bd.COLOR_CODE.get(b.color, 0)} "
+                  f"{bd.MATERIAL.get(b.color, '?')} 中心({int(b.center[0])},{int(b.center[1])}) "
+                  f"边长{b.size_px:.0f}px 置信{b.conf:.2f} "
+                  f"{'第' + str(b.order) + '个抓' if b.order else '（不在任务里）'}")
+    if last_task:
+        print(f"[任务单] {last_task['raw']}  第一批 {'-'.join(last_task['batch1'])}  "
+              f"第二批 {'-'.join(last_task['batch2'])}")
+    if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)) or ".", exist_ok=True)
+        data = {"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "task": last_task,
+                "count": len(last_blocks),
+                "blocks": [b.as_dict() for b in last_blocks]}
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        print(f"[JSON] {args.json}")
+    if args.snapshot and last_vis is not None:
+        cv2.imwrite(args.snapshot, last_vis)
+        print(f"[快照] {args.snapshot}")
+
+
+if __name__ == "__main__":
+    main()

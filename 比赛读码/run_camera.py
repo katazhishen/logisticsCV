@@ -13,6 +13,7 @@
     空格     手动定帧 / 解除定帧（读到码会自动定帧 5 秒）
     s        把当前帧和识别数据存盘到 out/
     r        清空确认状态，重新开始连续确认
+    c / []   切换可用摄像头
 
 窗口布局：
     左边 = 摄像头实时画面（绿框 = zbar rect，青色四边形 = 数据区真角，白十字 = 中心）
@@ -20,13 +21,27 @@
     右下 = 识别出的任务码数据（第一批/第二批的颜色顺序与位置、距离、每格像素）
 """
 import argparse
+import fcntl
 import os
+import struct
 import sys
 import time
+import glob
 from collections import deque
+
+import os as _os
+
+# 探测摄像头时 OpenCV 会往 stderr 刷 ioctl 警告（驱动打的，无害），先把它压掉
+os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")
+_os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")  # 探测摄像头时别刷屏
 
 import cv2
 import numpy as np
+
+try:
+    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
+except Exception:
+    pass
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,6 +60,95 @@ WIN_W, WIN_H = CAM_W + RIGHT_W, max(CAM_H, PANEL_H)
 
 def _font(size):
     return ImageFont.truetype(FONT_PATH, size)
+
+
+VIDIOC_QUERYCAP = 0x80685600
+_CAP_VIDEO_CAPTURE = 0x00000001
+_CAP_META = 0x00100000 | 0x00200000        # META_CAPTURE / META_OUTPUT
+
+
+def read_capabilities(path):
+    """问内核这个节点能干什么，返回 (名字, device_caps)；打不开就 (None, 0)。
+
+    为什么非问不可：UVC 摄像头在 Linux 上会额外注册一个"元数据节点"
+    （同一台设备占两个 /dev/videoN，比如 video4 是图像、video5 是元数据），
+    元数据节点**不能出图**，谁去打开都失败 —— 这就是"有一个摄像头打不开"的真正原因。
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return None, 0
+    try:
+        buf = bytearray(104)
+        fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+        blob = bytes(buf)
+        card = blob[16:48].split(b"\0")[0].decode(errors="replace")
+        caps = struct.unpack("<I", blob[84:88])[0]
+        return card, caps
+    except OSError:
+        return None, 0
+    finally:
+        os.close(fd)
+
+
+def short_name(card):
+    """把 "ASUS FHD webcam: ASUS IR camera" 压成 "ASUS IR camera"。
+
+    驱动名是 "卡片名: 设备名"，两段不同才说明是不同设备；只差一个截断字符就用前一段。
+    """
+    parts = [x.strip() for x in str(card).split(":", 1)]
+    if len(parts) == 2 and parts[1] and parts[1][:10] != parts[0][:10]:
+        return parts[1]
+    return parts[0]
+
+
+def enumerate_cameras(width=640, height=480):
+    """探测能出图的摄像头，返回 {设备路径: "设备名 @宽x高"}。
+
+    三条实测出来的规矩：
+      1. **按路径打开，不要用 OpenCV 的数字编号**。数字编号是"第几个能出图的设备"，
+         有元数据节点时跟 /dev/videoN 完全对不上：本机 VideoCapture(1) 实际打开的是
+         /dev/video6，VideoCapture(4) 会绕回去再打开 /dev/video4。
+      2. 只探 /dev/video* 里真实存在的节点，别去试 0..9（OpenCV 会刷一屏报错）。
+      3. 先用 ioctl 问 capability，只有带 VIDEO_CAPTURE 的才是摄像头，元数据节点直接跳过
+         —— 不用去打开它，也就不会出现"打开失败"的假故障。
+    """
+    devices = {}
+    for path in sorted(glob.glob("/dev/video*"), key=lambda x: int(x[10:] or 0)):
+        if not os.path.basename(path)[5:].isdigit():
+            continue
+        card, caps = read_capabilities(path)
+        if card is None or not (caps & _CAP_VIDEO_CAPTURE) or (caps & _CAP_META and not caps & 1):
+            continue
+        cap = open_camera(path, width, height)
+        if cap is None:
+            continue
+        real_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        real_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        cap.release()
+        devices[path] = f"{short_name(card)} @{real_w}x{real_h}"
+    return devices
+
+
+def open_camera(source, width=640, height=480):
+    """打开摄像头。source 可以是 "/dev/video4"，也可以是数字 4（= /dev/video4）。"""
+    if isinstance(source, int) or (isinstance(source, str) and source.isdigit()):
+        source = f"/dev/video{int(source)}"
+    cap = cv2.VideoCapture(str(source))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    # 摄像头刚打开时第一帧常失败（UVC 要预热，尤其两个 USB 摄像头连着的时候）。
+    # 只读一次就判"打不开"，会让列表偶尔少一个摄像头 —— 这里重试几次。
+    for attempt in range(6):
+        ok, _ = cap.read()
+        if ok:
+            return cap
+        time.sleep(0.08)
+    cap.release()
+    return None
 
 
 def _wrap(text, font, max_w):
@@ -85,12 +189,13 @@ LEVEL_ASCII = {
 }
 
 
-def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget):
+def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget, camera_info=""):
     """左上角 HUD：深色底 + 三行 ASCII 信息（中文走右侧面板）。"""
     lv = LEVEL_ASCII.get(level, level or "-")
     lines = [
         (f"FPS {fps:5.1f}   decode {ms:5.1f} ms   budget {budget:.0f} ms", (235, 235, 235)),
         (f"level {lv:<11s} streak {streak}/{confirm}", (235, 235, 235)),
+        (camera_info, (170, 220, 255)),
         ("FROZEN  space=resume" if frozen else "LIVE  auto-freeze on read",
          (60, 200, 255) if frozen else (120, 220, 120)),
     ]
@@ -103,6 +208,39 @@ def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget):
         cv2.putText(frame, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.52,
                     color, 1, cv2.LINE_AA)
         y += 18
+    return frame
+
+
+def draw_cam_list(frame, cameras, current):
+    """画面左下角列出所有摄像头，当前那个用绿色标出。
+
+    为什么画在画面上而不是黑边里：这个窗口画布只有 640×480 + 430×480，
+    底下那 90 多像素是 Qt 给滑块留的，不是画布的一部分 —— 所以只能叠在画面上。
+    半透明底 + 左下角，既不挡中间要看的码板，又能一眼看到"现在用的是哪一个"。
+    """
+    if not cameras:
+        return frame
+    lines = [("CAMERAS", (150, 220, 255),
+              "c/[ ] switch  1-9 direct  f rescan")]
+    for position, (path, name) in enumerate(cameras.items()):
+        is_cur = (path == current)
+        lines.append((f"{'>' if is_cur else ' '}[{position}] {os.path.basename(path)} {name}"[:46],
+                      (120, 255, 160) if is_cur else (185, 185, 195), ""))
+    row_h = 19
+    h = row_h * len(lines) + 10
+    w = 404
+    x0, y0 = 8, frame.shape[0] - h - 8
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x0, y0), (x0 + w, y0 + h), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.55, frame, 0.45, 0, frame)
+    y = y0 + 20
+    for text, color, hint in lines:
+        cv2.putText(frame, text, (x0 + 8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.44,
+                    color, 1, cv2.LINE_AA)
+        if hint:
+            cv2.putText(frame, hint, (x0 + 118, y), cv2.FONT_HERSHEY_SIMPLEX, 0.40,
+                        (150, 150, 160), 1, cv2.LINE_AA)
+        y += row_h
     return frame
 
 
@@ -132,6 +270,8 @@ def compose_right(right, frozen_pack):
             ("空格  定帧/继续", 16, (180, 180, 180)),
             ("s     存盘快照", 16, (180, 180, 180)),
             ("r     清空确认重新来", 16, (180, 180, 180)),
+            ("c / [ ]  切换摄像头", 16, (180, 180, 180)),
+            ("f     重新扫描摄像头", 16, (180, 180, 180)),
             ("q     退出", 16, (180, 180, 180)),
         ])
     res = frozen_pack["result"]
@@ -205,7 +345,9 @@ def make_demo_frames(code_png: str, n: int, W=CAM_W, H=CAM_H):
 
 def main():
     ap = argparse.ArgumentParser(description="比赛读码：实时窗口 + 定帧 + 透视对齐 + 数据输出")
-    ap.add_argument("--cam", type=int, default=0, help="摄像头编号（默认 0）")
+    ap.add_argument("--cam", type=str, default="0",
+                    help="摄像头：编号（--cam 4 → /dev/video4）或设备路径（--cam /dev/video4）")
+    ap.add_argument("--list-cameras", action="store_true", help="列出可用摄像头后退出")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--budget", type=float, default=40.0, help="单帧解码时间预算 ms")
@@ -217,6 +359,17 @@ def main():
                     help="不用摄像头，合成画面演示：0/1/2 选哪张任务码")
     ap.add_argument("--no-window", action="store_true", help="不弹窗（无显示器自测用）")
     args = ap.parse_args()
+
+    if args.list_cameras:
+        cameras = enumerate_cameras(args.width, args.height)
+        if not cameras:
+            print("没有找到可用摄像头")
+            return 2
+        print(f"能出图的摄像头 {len(cameras)} 个（同名但编号相邻的另一个节点是元数据节点，出不了图）：")
+        for position, (path, name) in enumerate(cameras.items()):
+            print(f"  [{position}] {path}  {name}")
+        print("用法：--cam 0 / --cam /dev/video4 都可以；窗口里按 c、[、] 轮换，数字键选第几个")
+        return 0
 
     reader = RaceQRReader(budget_ms=args.budget)
     streak = deque(maxlen=8)
@@ -244,6 +397,12 @@ def main():
     # ── 帧来源：真实摄像头 或 合成演示画面 ──
     cap = None
     demo_iter = None
+    camera_list = []
+    # --cam 既吃 "4"，也吃 "/dev/video4"：统一成设备路径
+    if str(args.cam).isdigit():
+        current_camera = f"/dev/video{int(args.cam)}"
+    else:
+        current_camera = str(args.cam)
     if args.demo >= 0:
         tags = ["156123516231", "234312145321", "365251436152"]
         tag = tags[args.demo % len(tags)]
@@ -252,23 +411,72 @@ def main():
         demo_iter = make_demo_frames(p, need)
         print(f"[演示模式] 合成摄像头画面，任务码 {tag}，共 {need} 帧（不用打印码也能看效果）")
     else:
-        cap = cv2.VideoCapture(args.cam)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
-        if not cap.isOpened():
-            print(f"打不开摄像头 {args.cam}（可以先 --image 测，或换 --cam 1/3，或 --demo 0）")
+        camera_list = enumerate_cameras(args.width, args.height)
+        if camera_list:
+            print(f"可用摄像头 {len(camera_list)} 个（窗口里随时按 c 或 [ ] 切换，数字键直选）：")
+            for position, (path, name) in enumerate(camera_list.items()):
+                marker = "  <- 当前" if path == current_camera else ""
+                print(f"  [{position}] {os.path.basename(path)} {name}{marker}")
+        cap = open_camera(args.cam, args.width, args.height)
+        if cap is None:
+            print(f"打不开摄像头 {current_camera}（元数据节点不能出图；"
+                  f"用 --list-cameras 看哪些能用，或换 --cam 0/2/4，或 --demo 0）")
+            if camera_list:
+                fallback = next(iter(camera_list))
+                print(f"尝试切到可用摄像头 {fallback}...")
+                cap = open_camera(fallback, args.width, args.height)
+                if cap is not None:
+                    current_camera = fallback
+        if cap is None:
             return 2
-        t_open = time.perf_counter()
         ok, _ = cap.read()
-        print(f"摄像头 {args.cam} 打开耗时 {time.perf_counter() - t_open:.2f}s，出图 {ok}")
+        print(f"摄像头 {current_camera} 出图 {ok}（{camera_list.get(current_camera, '')}）")
         if not ok:
             print("摄像头能开但读不出帧，换 --cam 试试")
+            cap.release()
             return 2
 
-    win_name = "比赛读码 (q=exit space=freeze s=save)"
+    # 窗口名必须用纯 ASCII：Qt 后端对中文窗口名支持不全，接着 createTrackbar
+    # 会报 NULL window handler 直接崩（实测踩到）。中文标题用 setWindowTitle 单独设。
+    win_name = "RaceQR"
+    win_title = "比赛读码 (q=exit space=freeze s=save)"
     show_window = not args.no_window
     if show_window:
         cv2.namedWindow(win_name, cv2.WINDOW_AUTOSIZE)
+        try:
+            cv2.setWindowTitle(win_name, win_title)
+        except cv2.error:
+            pass
+
+    available_indices = list(camera_list)
+
+    def switch_camera(position):
+        nonlocal cap, current_camera
+        if position < 0 or position >= len(available_indices):
+            return
+        target = available_indices[position]
+        if target == current_camera:
+            return
+        new_cap = open_camera(target, args.width, args.height)
+        if new_cap is None:
+            print(f"[摄像头] 切换到 {target} 失败")
+            return
+        if cap is not None:
+            cap.release()
+        cap = new_cap
+        current_camera = target
+        print(f"[摄像头] 已切换到 {target}: {camera_list[target]}")
+
+    if show_window and available_indices:
+        try:
+            start_pos = available_indices.index(current_camera)
+        except ValueError:
+            start_pos = 0
+        try:
+            cv2.createTrackbar("Camera", win_name, start_pos, len(available_indices) - 1,
+                               switch_camera)
+        except cv2.error as e:       # 没有 trackbar 也能用：--cam 指定编号一样切换
+            print(f"[提示] 摄像头切换滑块没建起来（{e}）；用 --cam N 指定编号即可")
 
     t_prev = time.perf_counter()
     fps_hist = deque(maxlen=30)
@@ -331,9 +539,13 @@ def main():
             display = frozen_pack["frame"].copy() if frozen_pack else frame
             cur = frozen_pack["result"] if frozen_pack else res
             draw_boxes(display, cur)
+            draw_cam_list(display, camera_list, current_camera)
             draw_hud(display, fps, ms, (cur.level if cur else "-"),
                      len(streak), args.confirm,
-                     frozen_pack is not None, args.budget)
+                     frozen_pack is not None, args.budget,
+                     (f"cam {os.path.basename(current_camera)} "
+                      f"{camera_list.get(current_camera, '')}".strip()
+                      if camera_list else "cam demo"))
             right = compose_right(np.zeros((PANEL_H, RIGHT_W, 3), dtype=np.uint8), frozen_pack)
             canvas = np.zeros((WIN_H, WIN_W, 3), dtype=np.uint8)
             canvas[0:CAM_H, 0:CAM_W] = display
@@ -349,7 +561,52 @@ def main():
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
-                if key == ord(" "):
+                if key == ord("c") and available_indices:
+                    try:
+                        position = available_indices.index(current_camera)
+                    except ValueError:
+                        position = -1
+                    position = (position + 1) % len(available_indices)
+                    switch_camera(position)
+                    cv2.setTrackbarPos("Camera", win_name, position)
+                elif key in (ord("["), ord("]")) and available_indices:
+                    try:
+                        position = available_indices.index(current_camera)
+                    except ValueError:
+                        position = 0
+                    delta = 1 if key == ord("]") else -1
+                    position = (position + delta) % len(available_indices)
+                    switch_camera(position)
+                    cv2.setTrackbarPos("Camera", win_name, position)
+                elif ord("0") <= key <= ord("9") and available_indices:
+                    target = key - ord("0")
+                    if target in available_indices:
+                        position = available_indices.index(target)
+                        switch_camera(position)
+                        cv2.setTrackbarPos("Camera", win_name, position)
+                    else:
+                        print(f"[摄像头] {target} 不在可用列表中")
+                elif key == ord("f"):
+                    # 重新扫描：USB 摄像头常常是"先插再开机"或中途才插上，
+                    # 启动时那份清单就过期了。扫完顺手把滑块量程也调一下。
+                    fresh = enumerate_cameras(args.width, args.height)
+                    if fresh:
+                        camera_list.clear()
+                        camera_list.update(fresh)
+                        available_indices = list(camera_list)
+                        print("[摄像头] 重新扫描：")
+                        for position, (path, name) in enumerate(camera_list.items()):
+                            print(f"  [{position}] {os.path.basename(path)} {name}")
+                        try:
+                            cv2.setTrackbarMax("Camera", win_name, len(available_indices) - 1)
+                            cv2.setTrackbarPos("Camera", win_name,
+                                               available_indices.index(current_camera)
+                                               if current_camera in available_indices else 0)
+                        except cv2.error:
+                            pass
+                    else:
+                        print("[摄像头] 没扫到能用的摄像头")
+                elif key == ord(" "):
                     if frozen_pack is not None:
                         frozen_pack = None
                         confirmed_text = None
