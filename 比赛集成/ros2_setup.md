@@ -8,8 +8,73 @@
 ## 0. 一句话结论
 
 > **Debian 13（trixie）上用 apt 装不了 ROS 2 的官方二进制包。**
-> 我用 **conda（RoboStack）** 装了一套 ROS 2 Jazzy，装在 `/home/kata/micromamba-root/envs/ros`，
-> 环境名 `ros`，占 **2.2 GB**，和系统里原来的东西互不干扰。
+> 用 **conda（RoboStack）** 装 ROS 2 Jazzy。
+
+### 当前树莓派上的实际状态（2026-12-01 重装系统后，已实测）
+
+| 项目 | 位置 / 值 |
+|---|---|
+| Miniconda | `/home/kata/yes`（conda 26.9.4，从**清华镜像**装的 aarch64 版） |
+| 视觉环境 | `/home/kata/yes/envs/OpenCV_Linux/bin/python` → Python 3.11.18、cv2 5.0.0、numpy 2.4.6、Pillow 12.3.0、pyzbar、qrcode、matplotlib 3.11.2 |
+| ROS 2 环境 | `/home/kata/yes/envs/ros` → Python 3.14.10、**199 个 ROS 包**、rclpy 正常 |
+| ROS 环境里也装了 | cv2 5.0.0、numpy 2.5.5、Pillow 13.0.0、pyzbar、qrcode（让读码节点能直接发话题） |
+
+**两条命令就能用**（不必每次 activate）：
+
+```bash
+# 视觉 / 读码 / 识物
+/home/kata/yes/envs/OpenCV_Linux/bin/python 你的脚本.py
+
+# ROS 2（必须经 micromamba run；直接跑 ~/yes/envs/ros/bin/ros2 会报 AMENT_PREFIX_PATH 未设置）
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros ros2 pkg list | wc -l     # → 199
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros bash -c 'cd 目录 && python3 qr_ros2_node.py --image xxx.png --confirm 1 --linger 3'
+```
+
+**已端到端验证**：`qr_ros2_node.py` 发布 `/task_code_text` → `ros2_sub.py` 收到 `156+123+516+231` ✓
+
+<details>
+<summary>重装时用的完整命令（照抄可复现）</summary>
+
+```bash
+# 1) Miniconda（清华镜像，实测 3.5 MB/s）
+curl -fsSL -o /tmp/miniconda.sh https://mirrors.tuna.tsinghua.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-aarch64.sh
+bash /tmp/miniconda.sh -b -p ~/yes
+
+# 2) 源配置（关键：default_channels 置空，否则 conda 26 会去拉 repo.anaconda.com 的 terms.json 并卡死）
+cat > ~/.condarc <<'YAML'
+channels:
+  - conda-forge
+default_channels: []
+channel_alias: https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud
+custom_channels:
+  robostack-jazzy: https://conda.anaconda.org
+show_channel_urls: true
+always_yes: true
+YAML
+
+# 3) 视觉环境 OpenCV_Linux
+~/yes/bin/conda create -n OpenCV_Linux --override-channels -c conda-forge python=3.11 zbar
+~/yes/envs/OpenCV_Linux/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  opencv-python==5.0.0.93 opencv-contrib-python==5.0.0.93 numpy==2.4.6 Pillow==12.3.0 pyzbar==0.1.9 qrcode==8.2 matplotlib
+
+# 4) ROS 2 环境：conda 拉 robostack 的 repodata 会 SSL 断流，用 micromamba 才稳
+curl -fsSL -o /tmp/mm.tar.bz2 https://micro.mamba.pm/api/micromamba/linux-aarch64/latest
+mkdir -p /tmp/mm && tar -xjf /tmp/mm.tar.bz2 -C /tmp/mm && cp /tmp/mm/bin/micromamba ~/yes/bin/
+~/yes/bin/micromamba create -y -r ~/yes -p ~/yes/envs/ros ros-jazzy-ros-base
+# 若中途 SSL 报错留下残缺环境（bin 里 0 个文件）：rm -rf ~/yes/envs/ros 再跑一遍即可
+
+# 5) ROS 环境补视觉依赖，好让读码节点直接发话题
+~/yes/envs/ros/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  opencv-python==5.0.0.93 pyzbar qrcode Pillow numpy
+```
+</details>
+
+<details>
+<summary>历史记录：第一版装在 /home/kata/micromamba-root（2.2 GB）</summary>
+
+重装系统后改成了 conda + `~/yes`，与环境路径 `/home/kata/yes/envs/OpenCV_Linux` 保持一致。
+下面第 1~9 节是最初那版的完整记录，**原理和坑仍然有效**，只是路径不同。
+</details>
 
 ---
 

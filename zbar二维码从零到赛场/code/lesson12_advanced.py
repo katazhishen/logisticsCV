@@ -16,6 +16,35 @@ lesson12_advanced.py —— 第 12 课：五个"进阶小尝试"
     python code/lesson12_advanced.py --only C   # 只跑 C
 """
 import os
+
+
+# ── 中文字体自动探测：不同机器装的字体不一样，按候选列表找第一个存在的 ──
+_FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",       # Ubuntu 笔记本
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",       # 装了 fonts-noto-cjk 的 Debian
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttf",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",    # 树莓派默认自带，中文全覆盖
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+]
+
+
+def find_cjk_font():
+    """返回一个能显示中文的字体路径；实在没有就问 fontconfig，再没有返回 None。"""
+    for _p in _FONT_CANDIDATES:
+        if os.path.exists(_p):
+            return _p
+    try:
+        import subprocess
+        _out = subprocess.run(["fc-match", "-f", "%{file}", ":lang=zh"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+        if _out and os.path.exists(_out):
+            return _out
+    except Exception:
+        pass
+    return None
+
 import sys
 import argparse
 from collections import Counter
@@ -185,7 +214,7 @@ def try_C():
     d.rectangle([x - pad, y - pad, x + target_px + pad, y + target_px + pad],
                 outline=(255, 0, 0), width=2)
 
-    fp = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+    fp = find_cjk_font()  # 自动找一个能显示中文的字体（见文件顶部的 find_cjk_font）
     try:
         f12 = ImageFont.truetype(fp, int(12 * mm))
         f8 = ImageFont.truetype(fp, int(7 * mm))
