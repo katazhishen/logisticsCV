@@ -1,0 +1,28 @@
+# ===== Python 编译缓存（每次运行都会变，不该进版本库）=====
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+*.egg-info/
+
+# ===== 程序运行产物（每次跑都变，机器不同内容就不同）=====
+比赛读码/out/
+比赛识物/out/
+!比赛读码/out/.gitkeep
+!比赛识物/out/.gitkeep
+
+# ===== 临时文件与日志 =====
+*.log
+*.tmp
+nohup.out
+.DS_Store
+Thumbs.db
+
+# ===== 编辑器 =====
+.vscode/
+.idea/
+*.swp
