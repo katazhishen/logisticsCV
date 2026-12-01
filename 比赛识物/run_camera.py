@@ -19,6 +19,25 @@ import json
 import os
 import time
 
+# ── 自动补上显示环境（必须在 import cv2 之前执行）──
+# 从 SSH / VS Code 终端进来时没有 DISPLAY，cv2 的 Qt 后端连不上 X 会直接 abort()
+# —— 那是个 C++ 层终止，Python 的 try/except 抓不住。所以只能提前把环境补好。
+def _auto_display():
+    """本机有 X 显示（Xwayland 的 :0）就自动设置 DISPLAY/XAUTHORITY。"""
+    if os.environ.get("DISPLAY"):
+        return
+    import glob as _glob
+    if not _glob.glob("/tmp/.X11-unix/X*"):
+        return                              # 真的没有图形界面，保持原样
+    os.environ["DISPLAY"] = ":0"
+    _xauth = os.path.expanduser("~/.Xauthority")
+    if os.path.exists(_xauth):
+        os.environ.setdefault("XAUTHORITY", _xauth)
+    print("[提示] 没有 DISPLAY，自动补上 DISPLAY=:0（SSH 里也能弹窗）")
+
+
+_auto_display()
+
 import cv2
 import numpy as np
 
@@ -70,9 +89,20 @@ class CameraSource:
     """普通摄像头（本机 0 和 3 是 640×480，1 和 2 是 360×360）。"""
 
     def __init__(self, index=0, width=VIDEO_W, height=VIDEO_H):
-        self.cap = cv2.VideoCapture(index)
+        # 允许传 "/dev/video0" 也可以传数字编号（数字 → /dev/videoN，但要注意
+        # OpenCV 的编号和 /dev/videoN 并不总是一一对应，能写路径就写路径）
+        if isinstance(index, str):
+            src = index if not index.isdigit() else f"/dev/video{int(index)}"
+        else:
+            src = int(index)
+        # 显式用 V4L2：不指定时 OpenCV 会挑 GStreamer，
+        # 而 GStreamer 会按摄像头默认分辨率（1280x720）出图并忽略下面的 set()
+        self.cap = cv2.VideoCapture(src, cv2.CAP_V4L2)
         if not self.cap.isOpened():
-            raise RuntimeError(f"打不开摄像头 {index}")
+            self.cap.release()
+            self.cap = cv2.VideoCapture(src)     # 兜底：某些平台没 V4L2
+        if not self.cap.isOpened():
+            raise RuntimeError(f"打不开摄像头 {src}")
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # 只留最新一帧，避免画面延迟越攒越多
@@ -176,7 +206,8 @@ def build_source(args):
 
 def main():
     ap = argparse.ArgumentParser(description="比赛识物：实时标注物料颜色与抓取顺序")
-    ap.add_argument("--cam", type=int, default=0, help="摄像头编号（本机 0/3 是 640x480）")
+    ap.add_argument("--cam", type=str, default="0",
+                    help="摄像头：编号（--cam 0）或设备路径（--cam /dev/video0）")
     ap.add_argument("--width", type=int, default=VIDEO_W)
     ap.add_argument("--height", type=int, default=VIDEO_H)
     ap.add_argument("--demo", action="store_true", help="用合成画面演示（不需要摄像头）")
@@ -212,6 +243,10 @@ def main():
     print(f"[画面来源] {src_name}")
     print(f"[任务码] {task['raw'] if task else (task_err or '未提供')}")
 
+    # 没有 DISPLAY（纯 SSH、没插屏幕）时别让 Qt 直接 abort —— 自动降级成无窗口模式
+    if not args.no_window and not os.environ.get("DISPLAY"):
+        print("[提示] 没有可用的图形显示，自动切换到无窗口模式（--no-window）")
+        args.no_window = True
     if not args.no_window:
         cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
         try:
