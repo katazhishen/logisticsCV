@@ -16,7 +16,7 @@
 |---|---|
 | Miniconda | `/home/kata/yes`（conda 26.9.4，从**清华镜像**装的 aarch64 版） |
 | 视觉环境 | `/home/kata/yes/envs/OpenCV_Linux/bin/python` → Python 3.11.18、cv2 5.0.0、numpy 2.4.6、Pillow 12.3.0、pyzbar、qrcode、matplotlib 3.11.2 |
-| ROS 2 环境 | `/home/kata/yes/envs/ros` → Python 3.14.10、**199 个 ROS 包**、rclpy 正常 |
+| ROS 2 环境 | `/home/kata/yes/envs/ros_jazzy` → Python 3.14.10、**199 个 ROS 包**、rclpy 正常 |
 | ROS 环境里也装了 | cv2 5.0.0、numpy 2.5.5、Pillow 13.0.0、pyzbar、qrcode（让读码节点能直接发话题） |
 
 **两条命令就能用**（不必每次 activate）：
@@ -25,9 +25,9 @@
 # 视觉 / 读码 / 识物
 /home/kata/yes/envs/OpenCV_Linux/bin/python 你的脚本.py
 
-# ROS 2（必须经 micromamba run；直接跑 ~/yes/envs/ros/bin/ros2 会报 AMENT_PREFIX_PATH 未设置）
-/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros ros2 pkg list | wc -l     # → 199
-/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros bash -c 'cd 目录 && python3 qr_ros2_node.py --image xxx.png --confirm 1 --linger 3'
+# ROS 2（必须经 micromamba run；直接跑 ~/yes/envs/ros_jazzy/bin/ros2 会报 AMENT_PREFIX_PATH 未设置）
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy ros2 pkg list | wc -l     # → 199
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy bash -c 'cd 目录 && python3 qr_ros2_node.py --image xxx.png --confirm 1 --linger 3'
 ```
 
 **已端到端验证**：`qr_ros2_node.py` 发布 `/task_code_text` → `ros2_sub.py` 收到 `156+123+516+231` ✓
@@ -60,17 +60,17 @@ YAML
 # 4) ROS 2 环境：conda 拉 robostack 的 repodata 会 SSL 断流，用 micromamba 才稳
 curl -fsSL -o /tmp/mm.tar.bz2 https://micro.mamba.pm/api/micromamba/linux-aarch64/latest
 mkdir -p /tmp/mm && tar -xjf /tmp/mm.tar.bz2 -C /tmp/mm && cp /tmp/mm/bin/micromamba ~/yes/bin/
-~/yes/bin/micromamba create -y -r ~/yes -p ~/yes/envs/ros ros-jazzy-ros-base
-# 若中途 SSL 报错留下残缺环境（bin 里 0 个文件）：rm -rf ~/yes/envs/ros 再跑一遍即可
+~/yes/bin/micromamba create -y -r ~/yes -p ~/yes/envs/ros_jazzy ros-jazzy-ros-base
+# 若中途 SSL 报错留下残缺环境（bin 里 0 个文件）：rm -rf ~/yes/envs/ros_jazzy 再跑一遍即可
 
 # 5) ROS 环境补视觉依赖，好让读码节点直接发话题
-~/yes/envs/ros/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+~/yes/envs/ros_jazzy/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
   opencv-python==5.0.0.93 pyzbar qrcode Pillow numpy
 ```
 </details>
 
 <details>
-<summary>历史记录：第一版装在 /home/kata/micromamba-root（2.2 GB）</summary>
+<summary>历史记录：第一版装在 /home/kata/micromamba-root（2.2 GB）；2026-12 重装系统后改到 ~/yes，环境名 ros → ros_jazzy</summary>
 
 重装系统后改成了 conda + `~/yes`，与环境路径 `/home/kata/yes/envs/OpenCV_Linux` 保持一致。
 下面第 1~9 节是最初那版的完整记录，**原理和坑仍然有效**，只是路径不同。
@@ -119,7 +119,7 @@ ROS 官网对 Debian 只给了两条路：**Docker 镜像** 或 **源码编译**
 | 机器 | Raspberry Pi 5 Model B Rev 1.1 |
 | 系统 | Debian GNU/Linux 13 (trixie)，内核 6.18.50+rpt-rpi-2712 |
 | ROS 2 版本 | Jazzy（RoboStack 打包） |
-| 环境位置 | `/home/kata/micromamba-root/envs/ros` |
+| 环境位置 | `/home/kata/yes/envs/ros_jazzy` |
 | 环境大小 | **2.2 GB**（整个 micromamba 目录 3.8 GB，含下载缓存） |
 | 包数量 | **199 个** ROS 2 包 |
 | 环境里的 Python | 3.14.10 |
@@ -140,13 +140,13 @@ cd /home/kata
 curl -sL -o /tmp/mm.tar.bz2 \
   "https://micro.mamba.pm/api/micromamba/linux-aarch64/latest"
 mkdir -p /tmp/mmx && tar -xjf /tmp/mm.tar.bz2 -C /tmp/mmx
-cp /tmp/mmx/bin/micromamba /home/kata/micromamba && chmod +x /home/kata/micromamba
-/home/kata/micromamba --version      # → 2.10.0
+cp /tmp/mmx/bin/micromamba /home/kata/yes/bin/micromamba && chmod +x /home/kata/micromamba
+/home/kata/yes/bin/micromamba --version      # → 2.10.0
 ```
 
 ### 3.2 配置镜像（**关键一步**，不配会卡死）
 
-`.mambarc` 的内容（已写在 `/home/kata/micromamba-root/.mambarc`）：
+`.mambarc` 的内容（已写在 `/home/kata/.mambarc`）：
 
 ```yaml
 channels:
@@ -172,22 +172,22 @@ show_channel_urls: true
 ### 3.3 装 ROS 2
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba create -y -n ros ros-jazzy-ros-base
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba create -y -p /home/kata/yes/envs/ros_jazzy ros-jazzy-ros-base
 # 417 个包 / 320 MB 下载 / 约 12 分钟
 ```
 
 ### 3.4 装视觉依赖（让读码节点能在 ROS 环境里跑）
 
 ```bash
-/home/kata/micromamba install -y -n ros \
+/home/kata/yes/bin/micromamba install -y -p /home/kata/yes/envs/ros_jazzy \
   -c conda-forge py-opencv pyzbar zbar qrcode
 ```
 
 装完验证：
 
 ```bash
-/home/kata/micromamba run -n ros python -c \
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python -c \
   "import cv2,numpy,pyzbar,qrcode;print(cv2.__version__, numpy.__version__)"
 # → 5.1.0 2.5.5
 ```
@@ -199,15 +199,15 @@ export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
 ### 方式 A：单条命令直接跑（最简单，不用记 activate）
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba run -n ros ros2 topic list
-/home/kata/micromamba run -n ros python qr_ros2_node.py --cam /dev/video0
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy ros2 topic list
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python qr_ros2_node.py --cam /dev/video0
 ```
 
 ### 方式 B：进环境后随便敲（推荐给调试）
 
 ```bash
-/home/kata/micromamba shell init -s bash -r /home/kata/micromamba-root   # 只需一次
+/home/kata/yes/bin/micromamba shell init -s bash -r /home/kata/yes   # 只需一次
 source ~/.bashrc                                                          # 只需一次
 micromamba activate ros
 ros2 topic list          # 现在 ros2 命令都在 PATH 里了
@@ -218,8 +218,8 @@ python qr_ros2_node.py --cam /dev/video0
 
 ```bash
 #!/bin/bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-export PATH=/home/kata/micromamba-root/envs/ros/bin:$PATH
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+export PATH=/home/kata/yes/envs/ros_jazzy/bin:$PATH
 cd /home/kata/qr_task
 exec python qr_ros2_node.py --cam /dev/video0 --budget 60
 ```
@@ -232,7 +232,7 @@ exec python qr_ros2_node.py --cam /dev/video0 --budget 60
 ## 5. 验证清单（我全部跑过，这是当时的真实输出）
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
+export MAMBA_ROOT_PREFIX=/home/kata/yes
 export PATH=$MAMBA_ROOT_PREFIX/envs/ros/bin:$PATH
 export ROS_DOMAIN_ID=7          # 这一行很重要，见第 8 节
 ```
@@ -284,8 +284,8 @@ python qr_ros2_node.py --cam /dev/video0 --frames 30 --confirm 2 --no-window
 现在装的是 `ros-base`，**只有通信层**。要做建图导航，还要：
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba install -y -n ros \
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba install -y -p /home/kata/yes/envs/ros_jazzy \
   ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
   ros-jazzy-slam-toolbox ros-jazzy-tf2-tools \
   ros-jazzy-teleop-twist-keyboard
@@ -359,7 +359,7 @@ Jazzy 的 CLI 没有这个参数。要看版本用 `ros2 pkg list | wc -l` 或
 ## 9. 常见问题
 
 **Q：启动节点报 `ModuleNotFoundError: No module named 'rclpy'`？**
-A：说明没用 ROS 环境的 python。用 `micromamba run -n ros python ...`，
+A：说明没用 ROS 环境的 python。用 `micromamba run -p /home/kata/yes/envs/ros_jazzy python ...`，
 或者先 `micromamba activate ros`。系统自带的 `python3` 里没有 rclpy。
 
 **Q：报 `Could not determine the type for the passed topic`？**
@@ -370,11 +370,15 @@ A：两个终端的 `ROS_DOMAIN_ID` 必须一样（默认都是 0，我测试时
 不一样就是两个互不相干的"平行世界"。
 
 **Q：能把这套整个删掉吗？**
-A：能，一条命令，不留痕迹：
+A：能，但**只删 ROS 那个环境**，别把整个 conda 端掉（里面还有 `OpenCV_Linux`、`yolo_Linux`）：
 ```bash
-rm -rf /home/kata/micromamba-root /home/kata/micromamba /tmp/mm.tar.bz2
+# 只删 ROS 2 环境（腾出约 1.3G）；系统 apt 装的东西不受影响
+rm -rf /home/kata/yes/envs/ros_jazzy
+~/yes/bin/conda clean -a -y          # 顺手清掉没人用的包缓存
+
+# 只有当你连 conda 一起不要了，才用这条（会连 OpenCV_Linux / yolo_Linux / main_Linux 一起删）
+# rm -rf /home/kata/yes ~/.condarc ~/.mambarc
 ```
-（系统 apt 装的东西不受影响。因为没改任何系统配置。）
 
 **Q：要不要干脆给树莓派刷 Ubuntu 24.04？**
 A：三条路对比——
@@ -393,8 +397,8 @@ A：三条路对比——
 ## 10. 一句话记住
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba run -n ros <任何 ros2 命令或 python 脚本>
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy <任何 ros2 命令或 python 脚本>
 ```
 
 记住这一行，就等于记住了"怎么用树莓派上的 ROS 2"。

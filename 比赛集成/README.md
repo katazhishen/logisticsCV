@@ -49,8 +49,8 @@ cd ~/Desktop/logisticsCV/比赛集成
 
 ```bash
 ssh kata@kataraspberrypi.local
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba run -n ros python qr_ros2_node.py --cam /dev/video0 --budget 40
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python qr_ros2_node.py --cam /dev/video0 --budget 40
 ```
 
 **方式 2：VS Code 远程编辑（想"像在树莓派上写"就用这个）**
@@ -88,7 +88,7 @@ Host rpi5-ip
 2. 第一次连会在树莓派上下载 VS Code Server（约 150 MB，热点下 1~2 分钟）
 3. 连上后左下角显示 `SSH: pi`，此时：
    - 左边文件树 = 树莓派的磁盘（打开 `/home/kata/qr_task`）
-   - 终端 = 树莓派的终端（`micromamba run -n ros python …` 直接能用）
+   - 终端 = 树莓派的终端（`micromamba run -p /home/kata/yes/envs/ros_jazzy python …` 直接能用）
    - 装插件要点"**在 SSH: pi 上安装**"（Python、Pylance）
 
 > 建议：**算法在笔记本本地窗口调试**（快 10 倍），**只有要接硬件时才 Remote-SSH 到 Pi**。
@@ -167,8 +167,8 @@ pip3 install --break-system-packages pyzbar qrcode
 在树莓派上用 ROS 2 就记这一行：
 
 ```bash
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba run -n ros <任意 ros2 命令或 python 脚本>
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy <任意 ros2 命令或 python 脚本>
 ```
 
 所以下面第 4 节给了**两条路**：A 路（UDP，不依赖 ROS 2）和 B 路（ROS 2 话题）。
@@ -190,8 +190,8 @@ for d in /sys/class/video4linux/video*; do echo -n "$d: "; cat $d/name; done
 python3 qr_ros2_node.py --cam /dev/video0 --budget 40 --udp 127.0.0.1:9999
 
 # 5) B 路：走 ROS 2 话题（conda 环境里）
-export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-/home/kata/micromamba run -n ros python qr_ros2_node.py --cam /dev/video0 --budget 40
+export MAMBA_ROOT_PREFIX=/home/kata/yes
+/home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python qr_ros2_node.py --cam /dev/video0 --budget 40
 ```
 
 **摄像头（已实测）**：树莓派上插的 USB 摄像头是 `/dev/video0` = `HD Camera`

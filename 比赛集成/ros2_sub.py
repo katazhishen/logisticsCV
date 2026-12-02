@@ -13,8 +13,8 @@
 
 注意：它必须在**装了 ROS 2 的环境**里跑。
 树莓派（conda 版）：
-    export MAMBA_ROOT_PREFIX=/home/kata/micromamba-root
-    /home/kata/micromamba run -n ros python ros2_sub.py --once
+    export MAMBA_ROOT_PREFIX=/home/kata/yes
+    /home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python ros2_sub.py --once
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ except ImportError:                                    # pragma: no cover
     print("[错误] 这个环境里没有 rclpy。")
     print("      说明你没进 ROS 2 环境：")
     print("        Ubuntu 官方安装 → source /opt/ros/jazzy/setup.bash")
-    print("        树莓派 conda 版 → micromamba run -n ros python ros2_sub.py")
+    print("        树莓派 conda 版 → micromamba run -p /home/kata/yes/envs/ros_jazzy python ros2_sub.py")
     sys.exit(1)
 
 

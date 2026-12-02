@@ -20,7 +20,7 @@ set -euo pipefail
 PI="${PI:-pi}"          # 别名，定义在 ~/.ssh/config 里（mDNS 名字 + 免密密钥）
 DEST="${DEST:-/home/kata/qr_task}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
-MAMBA_ROOT="${MAMBA_ROOT:-/home/kata/micromamba-root}"
+MAMBA_ROOT="${MAMBA_ROOT:-/home/kata/yes}"   # 现在的 micromamba 装在 ~/yes/bin，ROOT_PREFIX 就是 ~/yes
 
 echo "==> 从 $SRC 同步到 $PI:$DEST"
 
@@ -43,11 +43,11 @@ if [[ "${1:-}" == "--run" ]]; then
   echo "==> 在树莓派上跑离线自测（不需要摄像头/ROS 2）"
   ssh -o BatchMode=yes "$PI" \
     "cd $DEST && export MAMBA_ROOT_PREFIX=$MAMBA_ROOT && \
-     /home/kata/micromamba run -n ros python test_integration.py 2>&1 | tail -5"
+     /home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python test_integration.py 2>&1 | tail -5"
 fi
 
 echo
 echo "完成。要去树莓派上跑实时窗口："
 echo "  ssh $PI"
 echo "  export MAMBA_ROOT_PREFIX=$MAMBA_ROOT"
-echo "  /home/kata/micromamba run -n ros python qr_ros2_node.py --cam /dev/video0 --budget 40"
+echo "  /home/kata/yes/bin/micromamba run -p /home/kata/yes/envs/ros_jazzy python qr_ros2_node.py --cam /dev/video0 --budget 40"
