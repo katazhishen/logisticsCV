@@ -18,6 +18,7 @@ camera_calib/
 ├── undistort.py        # 畸变修正（单图/批处理/视频/实时摄像头）
 ├── camera_params.npz   # 标定结果（calibrate.py 生成）
 ├── camera_params.txt   # 标定结果的可读版本
+├── camera_params_640x480.npz  # 同一批图在 640x480 下重拟合（比赛分辨率，RMS 更低）
 ├── images/             # 原图（拍摄脚本存这里）
 ├── undistorted/        # 修正后的图，文件名和 images/ 一模一样
 ├── compare/            # 左右对比图（左原图右修正），文件名也一模一样
