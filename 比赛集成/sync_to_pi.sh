@@ -22,6 +22,17 @@ DEST="${DEST:-/home/kata/qr_task}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 MAMBA_ROOT="${MAMBA_ROOT:-/home/kata/yes}"   # 现在的 micromamba 装在 ~/yes/bin，ROOT_PREFIX 就是 ~/yes
 
+# ── 可选：把 git 提交也推过去（树莓派连不上 GitHub 时用这条）──
+# 用法：./sync_to_pi.sh --git
+if [ "${1:-}" = "--git" ]; then
+  echo "==> 推送 git 提交到 $PI（走 SSH，不经过 GitHub）"
+  git -C "$SRC" remote get-url pi >/dev/null 2>&1 || \
+    git -C "$SRC" remote add pi "$PI:$DEST"
+  git -C "$SRC" push -q pi "HEAD:refs/heads/sync-from-laptop"
+  ssh "$PI" "cd $DEST && git merge --ff-only sync-from-laptop && git branch -d sync-from-laptop && git log --oneline -1"
+  echo "==> git 已同步，下面继续推文件"
+fi
+
 echo "==> 从 $SRC 同步到 $PI:$DEST"
 
 # 只推"该上车的文件"：脚本、文档、测试码图。
