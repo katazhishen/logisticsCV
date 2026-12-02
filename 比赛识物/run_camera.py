@@ -17,6 +17,7 @@
 import argparse
 import json
 import os
+import sys
 import time
 
 # ── 自动补上显示环境（必须在 import cv2 之前执行）──
@@ -47,6 +48,32 @@ import viz
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT, "out")
+
+
+# ── 相机畸变修正（可选，来自 ../camera_calib）──────────────────────────────
+# 镜头是广角/廉价的时候，画面四周会被拉弯：码/转盘越靠边越不准。
+# 用 camera_calib 标定出来的参数把画面"拉直"，识别精度更稳。
+# 不加 --undistort 就完全是原来的行为（零影响）。
+UNDISTORT_DEFAULT = os.path.join(os.path.dirname(ROOT), "camera_calib", "camera_params.npz")
+
+
+def build_undistorter(spec):
+    """spec=None -> 关闭；spec="" 或路径 -> 用该标定参数文件。"""
+    if spec is None:
+        return None
+    path = spec or UNDISTORT_DEFAULT
+    if not os.path.isfile(path):
+        print(f"[提示] 找不到标定参数 {path}，畸变修正自动关闭（先跑 camera_calib/calibrate.py）")
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+        from undistort import Undistorter
+        u = Undistorter(path)
+        print(f"[畸变修正] 已启用，参数文件 {path}")
+        return u
+    except Exception as e:                       # 参数坏了也别让整场比赛停摆
+        print(f"[提示] 畸变修正启用失败（{e}），继续用原始画面")
+        return None
 
 VIDEO_W, VIDEO_H = 640, 480
 PANEL_W = 430
@@ -221,6 +248,8 @@ def main():
     ap.add_argument("--frames", type=int, default=0, help="跑够多少帧就退出（0=一直跑）")
     ap.add_argument("--no-window", action="store_true", help="不弹窗（远程/无人值守）")
     ap.add_argument("--snapshot", type=str, help="退出前把最后一帧存成图片")
+    ap.add_argument("--undistort", nargs="?", const="", default=None, metavar="参数文件",
+                    help="用 camera_calib 的标定参数修正镜头畸变（不带值=用 ../camera_calib/camera_params.npz）")
     args = ap.parse_args()
     args.demo_colors = [c.strip() for c in args.demo_colors.split(",") if c.strip()]
 
@@ -238,6 +267,7 @@ def main():
             task_err = f"任务码读不出来：{e}"
 
     detector = bd.BlockDetector()
+    undistorter = build_undistorter(args.undistort)
     source, src_name = build_source(args)
     is_list = isinstance(source, list)
     print(f"[画面来源] {src_name}")
@@ -268,6 +298,9 @@ def main():
                 if not ok:
                     print("[警告] 这一帧没读到，跳过")
                     continue
+
+            if undistorter is not None:          # 先把镜头畸变拉直，转盘才是正圆
+                frame = undistorter.apply(frame)
 
             t0 = time.perf_counter()
             blocks, info = detector.detect(frame)

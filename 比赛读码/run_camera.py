@@ -69,6 +69,32 @@ from reader import RaceQRReader, save_read, WARP_SIZE, FOCAL_PX, CODE_W_MM  # no
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT, "out")
+
+
+# ── 相机畸变修正（可选，来自 ../camera_calib）──────────────────────────────
+# 镜头是广角/廉价的时候，画面四周会被拉弯：码/转盘越靠边越不准。
+# 用 camera_calib 标定出来的参数把画面"拉直"，识别精度更稳。
+# 不加 --undistort 就完全是原来的行为（零影响）。
+UNDISTORT_DEFAULT = os.path.join(os.path.dirname(ROOT), "camera_calib", "camera_params.npz")
+
+
+def build_undistorter(spec):
+    """spec=None -> 关闭；spec="" 或路径 -> 用该标定参数文件。"""
+    if spec is None:
+        return None
+    path = spec or UNDISTORT_DEFAULT
+    if not os.path.isfile(path):
+        print(f"[提示] 找不到标定参数 {path}，畸变修正自动关闭（先跑 camera_calib/calibrate.py）")
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+        from undistort import Undistorter
+        u = Undistorter(path)
+        print(f"[畸变修正] 已启用，参数文件 {path}")
+        return u
+    except Exception as e:                       # 参数坏了也别让整场比赛停摆
+        print(f"[提示] 畸变修正启用失败（{e}），继续用原始画面")
+        return None
 # 中文字体：笔记本（Ubuntu）和树莓派（Debian）装的字体不一样，所以按候选列表找第一个存在的。
 # 都找不到就问 fontconfig；再找不到退回 PIL 自带字体（中文会变方框，但程序不崩）。
 _FONT_CANDIDATES = [
@@ -436,6 +462,8 @@ def main():
     ap.add_argument("--no-window", action="store_true", help="不弹窗（无显示器自测用）")
     ap.add_argument("--scale", type=float, default=0,
                     help="窗口显示缩放（0=按屏幕自动，1=原始大小）")
+    ap.add_argument("--undistort", nargs="?", const="", default=None, metavar="参数文件",
+                    help="用 camera_calib 的标定参数修正镜头畸变（不带值=用 ../camera_calib/camera_params.npz）")
     args = ap.parse_args()
 
     if args.list_cameras:
@@ -450,6 +478,7 @@ def main():
         return 0
 
     reader = RaceQRReader(budget_ms=args.budget)
+    undistorter = build_undistorter(args.undistort)
     streak = deque(maxlen=8)
     confirmed_text = None
     frozen_pack = None          # {"frame": 定帧那刻的画面, "result": ReadResult}
@@ -462,6 +491,8 @@ def main():
         if frame is None:
             print(f"读不到图片：{args.image}")
             return 2
+        if undistorter is not None:              # 图片模式也修正，方便先拿照片验证效果
+            frame = undistorter.apply(frame)
         res = reader.read(frame)
         print(reader.report())
         if res:
@@ -591,6 +622,8 @@ def main():
                     print("摄像头断流，退出")
                     break
             frame = cv2.resize(frame, (CAM_W, CAM_H))
+            if undistorter is not None:          # 先把镜头畸变拉直，后面所有环节都在"直"的画面上做
+                frame = undistorter.apply(frame)
 
             t0 = time.perf_counter()
             res = reader.read(frame)

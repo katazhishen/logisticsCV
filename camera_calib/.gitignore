@@ -1,0 +1,5 @@
+# 标定用的实拍素材太大（33MB），不进版本库；脚本和参数进
+images/
+undistorted/
+compare/
+lesson.png
