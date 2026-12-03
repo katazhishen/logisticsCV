@@ -627,7 +627,9 @@ def main():
         else:
             disp_scale = 1.0
     if show_window:
-        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+                # 用 WINDOW_GUI_NORMAL：默认的 GUI_EXPANDED 会给窗口加一条工具栏 + 状态栏
+        # （那一排放大镜/箭头图标 + 底部坐标），在 800x480 上白白吃掉约 55px 高。
+        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
         try:
             cv2.setWindowTitle(win_name, win_title)
             cv2.resizeWindow(win_name, max(1, int(WIN_W * disp_scale)), max(1, int(WIN_H * disp_scale)))

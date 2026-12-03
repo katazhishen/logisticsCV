@@ -435,7 +435,9 @@ def main():
         scr = screen_size() if not args.no_window else None
         disp_scale = min(1.0, scr[0] / WIN_W, scr[1] / WIN_H) if scr else 1.0
     if not args.no_window:
-        cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)     # AUTOSIZE 不允许缩，必须 NORMAL
+                # 用 WINDOW_GUI_NORMAL：默认的 GUI_EXPANDED 会给窗口加一条工具栏 + 状态栏
+        # （那一排放大镜/箭头图标 + 底部坐标），在 800x480 上白白吃掉约 55px 高。
+        cv2.namedWindow(WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)     # AUTOSIZE 不允许缩，必须 NORMAL
         try:
             cv2.setWindowTitle(WIN, WIN_TITLE)
             cv2.resizeWindow(WIN, max(1, int(WIN_W * disp_scale)), max(1, int(WIN_H * disp_scale)))
