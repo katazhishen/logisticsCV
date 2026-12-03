@@ -198,6 +198,20 @@ for d in /sys/class/video4linux/video*; do echo -n "$(basename $d): "; cat $d/na
 
 ---
 
+## 4.5 摄像头分工（不用手动指定）
+
+本程序默认 `--camera-role scan`：**按名字自动找 "HD Camera"（寻路+扫码那颗）**，
+找不到就打印提示、退到第一个可用摄像头（不会崩）。
+
+```bash
+python run_camera.py --undistort                    # 自动找 HD Camera + 自动选它的标定参数
+python run_camera.py --camera-role vision --undistort   # 临时让 C100 来扫码
+python run_camera.py --cam /dev/video4               # 强行指定某颗
+python run_camera.py --list-cameras                  # 看分工表 + 现在插着哪些
+```
+
+分工表在 `../camera_calib/cameras.json`（按名字匹配，不按编号 —— 插拔换口编号会变）。
+
 ## 5. 参数速查
 
 ```bash

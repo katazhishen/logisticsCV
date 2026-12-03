@@ -50,6 +50,10 @@ def parse_args():
     return p.parse_args()
 
 
+# 检测棋盘格时依次尝试的缩放比例（1.0 = 原尺寸）
+DETECT_SCALES = (1.0, 0.8, 0.65, 0.5, 0.4, 0.32)
+
+
 def find_images(folder):
     imgs = []
     for ext in ("*.jpg", "*.jpeg", "*.png", "*.bmp"):
@@ -91,20 +95,46 @@ def main():
             continue
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-        ok, corners = cv2.findChessboardCorners(gray, (pw, ph), flags=flags)
+        # 先在多个缩放比例下试：findChessboardCorners 在 1080p 原尺寸下
+        # 经常认不出占画面较大的棋盘（老算法的已知毛病），缩到 0.8/0.65/0.5 反而稳。
+        ok, corners, used_scale = False, None, 1.0
+        for sc in DETECT_SCALES:
+            g_try = gray if sc == 1.0 else cv2.resize(
+                gray, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+            ok, corners = cv2.findChessboardCorners(g_try, (pw, ph), flags=flags)
+            if ok:
+                used_scale = sc
+                # 角点坐标是在缩放图上算的，必须除回去才是原图坐标
+                corners = (np.asarray(corners, np.float32).reshape(-1, 2) / sc)
+                break
+        used_sb = False
+        if not ok:
+            # 传统算法对模糊/半出框很敏感 —— 再试一次 OpenCV 的扇形检测器（更稳，自带亚像素）
+            try:
+                ok, corners = cv2.findChessboardCornersSB(
+                    gray, (pw, ph),
+                    flags=cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_EXHAUSTIVE)
+                used_sb = ok
+            except Exception:
+                ok = False
         if not ok:
             print(f"[MISS] {name} 没找到棋盘格")
             failed.append(name)
             continue
-
-        # 亚像素细化，精度更高
-        corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), criteria)
+        if used_sb:                              # 扇形检测器自带亚像素，不用再细化
+            print(f"[ OK ] {name} 检出 {len(corners)} 个角点（扇形检测器）")
+        else:
+            # 不管在哪个缩放比例下认出来的，亚像素细化一律在原图上做，精度最高
+            corners = cv2.cornerSubPix(
+                gray, np.asarray(corners, np.float32).reshape(-1, 1, 2),
+                (11, 11), (-1, -1), criteria).reshape(-1, 2)
+            tag = "" if used_scale == 1.0 else f"（缩到 {used_scale:g} 倍才认出）"
+            print(f"[ OK ] {name} 检出 {len(corners)} 个角点{tag}")
         # OpenCV 4.x 返回 (N,1,2)、5.x 返回 (N,2)，统一成 (N,2) float32
         corners = np.asarray(corners, np.float32).reshape(-1, 2)
         objpoints.append(objp)
         imgpoints.append(corners)
         used.append(name)
-        print(f"[ OK ] {name} 检出 {len(corners)} 个角点")
 
         if args.show:
             vis = img.copy()
@@ -151,10 +181,17 @@ def main():
     print(mtx)
     print("\n畸变系数 distCoeffs (k1, k2, p1, p2, k3):")
     print(dist.ravel())
+    if rms > 1.0:
+        print("\n[提醒] RMS > 1px，说明这组照片质量一般。想变好可以做三件事：")
+        print("       ① 加 --max-error 1.0 丢掉最差的几张再算一次")
+        print("       ② 重拍时让棋盘格占画面更大（1/3~1/2），并覆盖画面四角")
+        print("       ③ 拍之前停 1 秒，避免手抖糊")
     print("\n误差最大的 3 张（可考虑删掉重拍）:")
     for i in worst:
         print(f"  {used[i]}  {errors[i]:.4f} px")
 
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    os.makedirs(out_dir, exist_ok=True)          # 目录不在就先建，别等 savez 报错
     np.savez(args.out,
              mtx=mtx, dist=dist,
              rvecs=np.array(rvecs, dtype=object),

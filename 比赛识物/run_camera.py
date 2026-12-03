@@ -15,8 +15,11 @@
 """
 
 import argparse
+import fcntl
+import glob
 import json
 import os
+import struct
 import sys
 import time
 
@@ -56,12 +59,40 @@ OUT_DIR = os.path.join(ROOT, "out")
 # 不加 --undistort 就完全是原来的行为（零影响）。
 UNDISTORT_DEFAULT = os.path.join(os.path.dirname(ROOT), "camera_calib", "camera_params.npz")
 
+# ── 两颗摄像头的分工表（camera_calib/cameras.json）────────────────────────
+# 按摄像头「名字」匹配，不按 /dev/videoN 编号 —— 插拔换口后编号会变，名字不变。
+#   scan   = cam1：寻路 + 扫码（本程序默认）
+#   vision = cam2：C100，识物 + 定位 + 放置
+ROLE = "vision"
 
-def build_undistorter(spec):
-    """spec=None -> 关闭；spec="" 或路径 -> 用该标定参数文件。"""
+def _load_roles():
+    """把 camera_calib/roles.py 导进来（找不到就当没配，退化成原来的行为）。"""
+    try:
+        d = os.path.join(os.path.dirname(ROOT), "camera_calib")
+        if d not in sys.path:
+            sys.path.insert(0, d)
+        import roles
+        return roles
+    except Exception:
+        return None
+
+
+
+def build_undistorter(spec, role=ROLE, width=None, height=None):
+    """spec=None -> 关闭；spec="" -> 用分工表里这颗摄像头、当前分辨率对应的参数；路径 -> 用指定文件。"""
     if spec is None:
         return None
-    path = spec or UNDISTORT_DEFAULT
+    width = width or VIDEO_W          # VIDEO_W 在本文件后面才定义，所以不能写在默认参数里
+    height = height or VIDEO_H
+    path = spec
+    if not path:                                 # 不带值：按角色 + 分辨率自动挑
+        roles = _load_roles()
+        picked, size = (roles.pick_params(role, width, height) if roles else (None, None))
+        path = picked or UNDISTORT_DEFAULT
+        if picked:
+            print(f"[畸变修正] 按分工表自动选参数：{role} @ {size}")
+    if not path:
+        path = UNDISTORT_DEFAULT
     if not os.path.isfile(path):
         print(f"[提示] 找不到标定参数 {path}，畸变修正自动关闭（先跑 camera_calib/calibrate.py）")
         return None
@@ -217,6 +248,60 @@ def compose(left, right):
 
 
 # ────────────────────────── 主循环 ──────────────────────────
+VIDIOC_QUERYCAP = 0x80685600
+_CAP_VIDEO_CAPTURE = 0x00000001
+_CAP_META = 0x00100000 | 0x00200000
+
+
+def _cam_name_and_caps(path):
+    """问内核这个节点叫什么、能干什么；打不开就 (None, 0)。"""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return None, 0
+    try:
+        buf = bytearray(104)
+        fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+        blob = bytes(buf)
+        card = blob[16:48].split(b"\0")[0].decode(errors="replace")
+        return card, struct.unpack("<I", blob[84:88])[0]
+    except OSError:
+        return None, 0
+    finally:
+        os.close(fd)
+
+
+def _short_name(card):
+    """把 "驱动名: 设备名" 压成短名字（两段不同才用第二段）。"""
+    parts = [x.strip() for x in str(card).split(":", 1)]
+    if len(parts) == 2 and parts[1] and parts[1][:10] != parts[0][:10]:
+        return parts[1]
+    return parts[0]
+
+
+def list_cameras(width=None, height=None):
+    """返回 {设备路径: "设备名 @宽x高"}，只包含真能出图的节点。"""
+    width = width or VIDEO_W
+    height = height or VIDEO_H
+    out = {}
+    for path in sorted(glob.glob("/dev/video*"), key=lambda x: int(x[10:] or 0)):
+        if not os.path.basename(path)[5:].isdigit():
+            continue
+        card, caps = _cam_name_and_caps(path)
+        if card is None or not (caps & _CAP_VIDEO_CAPTURE):
+            continue                     # 元数据节点没有 VIDEO_CAPTURE，直接跳过
+        cap = cv2.VideoCapture(path, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            continue
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        cap.release()
+        out[path] = f"{_short_name(card)} @{w}x{h}"
+    return out
+
+
 def build_source(args):
     """按命令行决定画面从哪来。"""
     if args.image:
@@ -228,13 +313,25 @@ def build_source(args):
         colors = args.demo_colors
         src = DemoSource(colors, colorcast=(1.06, 1.0, 0.92) if args.colorcast else None)
         return src, f"合成画面 {len(src.frames)} 帧（物料 { '/'.join(src.truth) }）"
-    return CameraSource(args.cam, args.width, args.height), f"摄像头 {args.cam}"
+    cam = args.cam
+    if not cam:                                   # 没写 --cam：按分工表按名字找
+        roles = _load_roles()
+        picked = roles.pick_camera(args.camera_role, list_cameras()) if roles else None
+        if picked:
+            print(f"[分工] {roles.role_alias(args.camera_role)} → {picked}")
+            cam = picked
+        else:
+            want = (roles.role_config(args.camera_role).get("camera") if roles else "") or "?"
+            print(f"[分工] 没找到名字含 『{want}』 的摄像头，先用 /dev/video0（用 --cam 指定也行）")
+    return CameraSource(cam or "0", args.width, args.height), f"摄像头 {cam or 0}"
 
 
 def main():
     ap = argparse.ArgumentParser(description="比赛识物：实时标注物料颜色与抓取顺序")
-    ap.add_argument("--cam", type=str, default="0",
-                    help="摄像头：编号（--cam 0）或设备路径（--cam /dev/video0）")
+    ap.add_argument("--cam", type=str, default=None,
+                    help="摄像头：不写=按分工表自动选（cam2 C100 识物）；也可给编号或路径")
+    ap.add_argument("--camera-role", type=str, default=ROLE, choices=["scan", "vision"],
+                    help="用途：vision=识物（默认，用 cam2 C100）；scan=寻路+扫码（用 cam1）")
     ap.add_argument("--width", type=int, default=VIDEO_W)
     ap.add_argument("--height", type=int, default=VIDEO_H)
     ap.add_argument("--demo", action="store_true", help="用合成画面演示（不需要摄像头）")
@@ -267,7 +364,7 @@ def main():
             task_err = f"任务码读不出来：{e}"
 
     detector = bd.BlockDetector()
-    undistorter = build_undistorter(args.undistort)
+    undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
     source, src_name = build_source(args)
     is_list = isinstance(source, list)
     print(f"[画面来源] {src_name}")

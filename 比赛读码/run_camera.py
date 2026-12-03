@@ -77,12 +77,38 @@ OUT_DIR = os.path.join(ROOT, "out")
 # 不加 --undistort 就完全是原来的行为（零影响）。
 UNDISTORT_DEFAULT = os.path.join(os.path.dirname(ROOT), "camera_calib", "camera_params.npz")
 
+# ── 两颗摄像头的分工表（camera_calib/cameras.json）────────────────────────
+# 按摄像头「名字」匹配，不按 /dev/videoN 编号 —— 插拔换口后编号会变，名字不变。
+#   scan   = cam1：寻路 + 扫码（本程序默认）
+#   vision = cam2：C100，识物 + 定位 + 放置
+ROLE = "scan"
 
-def build_undistorter(spec):
-    """spec=None -> 关闭；spec="" 或路径 -> 用该标定参数文件。"""
+def _load_roles():
+    """把 camera_calib/roles.py 导进来（找不到就当没配，退化成原来的行为）。"""
+    try:
+        d = os.path.join(os.path.dirname(ROOT), "camera_calib")
+        if d not in sys.path:
+            sys.path.insert(0, d)
+        import roles
+        return roles
+    except Exception:
+        return None
+
+
+
+def build_undistorter(spec, role=ROLE, width=640, height=480):
+    """spec=None -> 关闭；spec="" -> 用分工表里这颗摄像头、当前分辨率对应的参数；路径 -> 用指定文件。"""
     if spec is None:
         return None
-    path = spec or UNDISTORT_DEFAULT
+    path = spec
+    if not path:                                 # 不带值：按角色 + 分辨率自动挑
+        roles = _load_roles()
+        picked, size = (roles.pick_params(role, width, height) if roles else (None, None))
+        path = picked or UNDISTORT_DEFAULT
+        if picked:
+            print(f"[畸变修正] 按分工表自动选参数：{role} @ {size}")
+    if not path:
+        path = UNDISTORT_DEFAULT
     if not os.path.isfile(path):
         print(f"[提示] 找不到标定参数 {path}，畸变修正自动关闭（先跑 camera_calib/calibrate.py）")
         return None
@@ -447,8 +473,10 @@ def make_demo_frames(code_png: str, n: int, W=CAM_W, H=CAM_H):
 
 def main():
     ap = argparse.ArgumentParser(description="比赛读码：实时窗口 + 定帧 + 透视对齐 + 数据输出")
-    ap.add_argument("--cam", type=str, default="0",
-                    help="摄像头：编号（--cam 4 → /dev/video4）或设备路径（--cam /dev/video4）")
+    ap.add_argument("--cam", type=str, default=None,
+                    help="摄像头：不写=按分工表自动选（cam1 寻路+扫码）；也可给编号 --cam 4 或路径 --cam /dev/video4")
+    ap.add_argument("--camera-role", type=str, default=ROLE, choices=["scan", "vision"],
+                    help="用途：scan=寻路+扫码（默认，用 cam1）；vision=识物（用 cam2 C100）")
     ap.add_argument("--list-cameras", action="store_true", help="列出可用摄像头后退出")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
@@ -471,6 +499,12 @@ def main():
         if not cameras:
             print("没有找到可用摄像头")
             return 2
+        roles = _load_roles()
+        if roles:
+            print("分工表（camera_calib/cameras.json）：")
+            for line in roles.describe_all(cameras):
+                print(line)
+            print()
         print(f"能出图的摄像头 {len(cameras)} 个（同名但编号相邻的另一个节点是元数据节点，出不了图）：")
         for position, (path, name) in enumerate(cameras.items()):
             print(f"  [{position}] {path}  {name}")
@@ -478,7 +512,7 @@ def main():
         return 0
 
     reader = RaceQRReader(budget_ms=args.budget)
-    undistorter = build_undistorter(args.undistort)
+    undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
     streak = deque(maxlen=8)
     confirmed_text = None
     frozen_pack = None          # {"frame": 定帧那刻的画面, "result": ReadResult}
@@ -507,11 +541,11 @@ def main():
     cap = None
     demo_iter = None
     camera_list = []
-    # --cam 既吃 "4"，也吃 "/dev/video4"：统一成设备路径
-    if str(args.cam).isdigit():
+    role = args.camera_role                    # scan / vision
+    if str(args.cam or "").isdigit():
         current_camera = f"/dev/video{int(args.cam)}"
     else:
-        current_camera = str(args.cam)
+        current_camera = str(args.cam or "")
     if args.demo >= 0:
         tags = ["156123516231", "234312145321", "365251436152"]
         tag = tags[args.demo % len(tags)]
@@ -521,6 +555,20 @@ def main():
         print(f"[演示模式] 合成摄像头画面，任务码 {tag}，共 {need} 帧（不用打印码也能看效果）")
     else:
         camera_list = enumerate_cameras(args.width, args.height)
+        # 没写 --cam 就按分工表按名字找这颗摄像头（编号会变，名字不会）
+        if not args.cam:
+            roles = _load_roles()
+            picked = roles.pick_camera(role, camera_list) if roles else None
+            if picked:
+                args.cam = picked
+                current_camera = picked
+                print(f"[分工] {roles.role_alias(role)} → {picked} {camera_list.get(picked, '')}")
+            else:
+                args.cam = "0"
+                current_camera = "/dev/video0"
+                want = (roles.role_config(role).get("camera") if roles else "") or "?"
+                print(f"[分工] 没找到名字含 『{want}』 的摄像头（{role}），先用 /dev/video0；"
+                      f"插上后重跑，或用 --cam 指定")
         if camera_list:
             print(f"可用摄像头 {len(camera_list)} 个（窗口里随时按 c 或 [ ] 切换，数字键直选）：")
             for position, (path, name) in enumerate(camera_list.items()):

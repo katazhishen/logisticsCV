@@ -41,7 +41,7 @@ def parse_args():
                    help="摄像头序号（/dev/video 后面的数字），不填则交互选择")
     p.add_argument("--device", type=str, default=None,
                    help="直接指定设备路径，如 /dev/video1（优先于 --camera）")
-    p.add_argument("--count", type=int, default=30, help="拍摄张数，默认 30")
+    p.add_argument("--count", type=int, default=40, help="拍摄张数，默认 40")
     p.add_argument("--interval", type=float, default=2.0, help="两张之间间隔秒数，默认 2.0")
     p.add_argument("--delay", type=float, default=3.0, help="开始前等待秒数，默认 3.0")
     p.add_argument("--out", type=str, default=os.path.join(here, "images"),

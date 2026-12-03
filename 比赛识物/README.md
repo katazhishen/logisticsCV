@@ -171,6 +171,19 @@ label[vn < 0.34 且 S < 0.32]  = 黑                   # 黑单独按亮度判
 
 ---
 
+## 5.5 摄像头分工（不用手动指定）
+
+本程序默认 `--camera-role vision`：**按名字自动找 "HJ USB 2.0 Camera"（就是 C100，识物那颗）**，
+找不到就打印提示、退到默认摄像头。
+
+```bash
+python run_camera.py --undistort                        # 自动找 C100 + 自动选它的标定参数
+python run_camera.py --camera-role scan --undistort     # 临时换成 HD Camera
+python run_camera.py --cam /dev/video4                  # 强行指定
+```
+
+分工表在 `../camera_calib/cameras.json`。
+
 ## 6. 和扫码联动（画面上标"第几个抓"）
 
 ```bash

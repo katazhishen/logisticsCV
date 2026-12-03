@@ -18,7 +18,11 @@ camera_calib/
 ├── undistort.py        # 畸变修正（单图/批处理/视频/实时摄像头）
 ├── camera_params.npz   # 标定结果（calibrate.py 生成）
 ├── camera_params.txt   # 标定结果的可读版本
-├── camera_params_640x480.npz  # 同一批图在 640x480 下重拟合（比赛分辨率，RMS 更低）
+├── camera_params_640x480.npz  # cam1（HD Camera）@640x480，RMS 0.307px
+├── camera_params_c100_640x480.npz   # cam2（C100）@640x480，RMS 0.340px
+├── camera_params_c100_1920x1080.npz # cam2 的 1080p 版（备用）
+├── cameras.json        # 两颗摄像头的分工（scan=寻路+扫码 / vision=识物）
+├── roles.py            # 按名字选摄像头、按分辨率挑参数的函数
 ├── images/             # 原图（拍摄脚本存这里）
 ├── undistorted/        # 修正后的图，文件名和 images/ 一模一样
 ├── compare/            # 左右对比图（左原图右修正），文件名也一模一样

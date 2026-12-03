@@ -3,3 +3,6 @@ images/
 undistorted/
 compare/
 lesson.png
+
+# 所有实拍素材目录（images/ images_cam1_hd/ images_cam2_c100/ …）
+images*/

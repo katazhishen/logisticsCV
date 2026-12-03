@@ -1,0 +1,19 @@
+{
+  "_说明": "两颗摄像头的分工。按摄像头名字匹配（不按 /dev/videoN 编号，插拔换口后编号会变）。params 的 key 是「宽x高」，程序按当前分辨率挑最匹配的那份标定。",
+  "scan": {
+    "camera": "HD Camera",
+    "alias": "cam1：寻路 + 扫码（比赛读码程序默认用这颗）",
+    "params": {
+      "1280x720": "camera_params.npz",
+      "640x480": "camera_params_640x480.npz"
+    }
+  },
+  "vision": {
+    "camera": "HJ USB 2.0 Camera",
+    "alias": "cam2：C100，识物 + 定位 + 放置（比赛识物程序默认用这颗）",
+    "params": {
+      "640x480": "camera_params_c100_640x480.npz",
+      "1920x1080": "camera_params_c100_1920x1080.npz"
+    }
+  }
+}
