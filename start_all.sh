@@ -100,8 +100,13 @@ layout_cell() {
   # ── big：每个窗口占屏幕 3/4 宽、3/4 高，两个就斜着错开摆 ──
   # 好处是每块都够大、字看得清；代价是两个窗口互相挡一部分（点一下就能提到前面）。
   if [ "$LAYOUT" = "big" ]; then
-    cell_w=$(( scr_w * 3 / 4 ))
-    cell_h=$(( scr_h * 3 / 4 - TITLE_H ))
+    if [ "$n" -le 1 ]; then          # 只开一个：直接用满屏
+      cell_w=$(( scr_w - 2 * GAP ))
+      cell_h=$(( scr_h - 2 * GAP - TITLE_H ))
+    else                             # 开多个：各占 3/4 屏、斜着错开
+      cell_w=$(( scr_w * 3 / 4 ))
+      cell_h=$(( scr_h * 3 / 4 - TITLE_H ))
+    fi
     scale="$(awk -v cw="$cell_w" -v ch="$cell_h" -v ww="$WIN_W" -v wh="$WIN_H" 'BEGIN{
         s = cw / ww; t = ch / wh; if (t < s) s = t; if (s > 1.0) s = 1.0; if (s < 0.1) s = 0.1;
         printf "%.3f", s }')"
