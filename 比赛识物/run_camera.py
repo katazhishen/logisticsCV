@@ -19,6 +19,7 @@ import fcntl
 import glob
 import json
 import os
+import socket
 import struct
 import sys
 import time
@@ -50,6 +51,97 @@ import make_samples as ms
 import viz
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# 读码程序把任务码广播到本机这个 UDP 端口（见 比赛读码/reader.py 的 publish_task）
+TASK_UDP_DEFAULT = "127.0.0.1:5005"
+# 没开 UDP 时的兜底文件：读码程序确认任务码时也会写一份
+TASK_FILE_DEFAULT = os.path.join(os.path.dirname(ROOT), "比赛读码", "out", "latest.json")
+
+
+class TaskReceiver:
+    """实时接收读码程序发来的任务码。
+
+    两条路同时开着，谁先到用谁：
+      1. UDP 127.0.0.1:5005 —— 读到就立刻推过来（毫秒级）
+      2. 轮询 latest.json 的修改时间 —— 防"识物启动晚了，错过了那条 UDP"
+    都收不到也不影响运行，就是继续显示"等待任务码"。
+    """
+
+    def __init__(self, udp=TASK_UDP_DEFAULT, path=TASK_FILE_DEFAULT, log=print):
+        self.log = log
+        self.sock = None
+        self.port = 0
+        if udp:
+            try:
+                host, port = udp.rsplit(":", 1)
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.sock.bind((host if host not in ("", "*") else "0.0.0.0", int(port)))
+                self.sock.setblocking(False)          # 不能卡住主循环
+                self.port = int(port)
+            except OSError as e:
+                self.log(f"[任务码] UDP {udp} 监听失败（{e}），只能用文件兜底")
+                self.sock = None
+        self.path = path
+        self.mtime = self._mtime()
+        self.last_raw = None
+        self.last_source = ""
+        self.last_time = 0.0
+
+    def _mtime(self):
+        try:
+            return os.path.getmtime(self.path)
+        except OSError:
+            return 0.0
+
+    def _from_file(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                return (json.load(f) or {}).get("text")
+        except (OSError, ValueError):
+            return None
+
+    def poll(self):
+        """返回一个新的任务码字符串；没有新东西就返回 None（每次调用都很便宜）。"""
+        raw = None
+        # ① UDP
+        if self.sock is not None:
+            try:
+                while True:                            # 一次把积压的都读掉，只留最后一条
+                    data = self.sock.recv(65535)
+                    try:
+                        raw = (json.loads(data.decode("utf-8")) or {}).get("text") or raw
+                        self.last_source = f"UDP {self.port}"
+                    except ValueError:
+                        pass
+            except BlockingIOError:
+                pass
+            except OSError:
+                pass
+        # ② 文件（mtime 变了才读，别每帧都开文件）
+        mtime = self._mtime()
+        if mtime != self.mtime:
+            self.mtime = mtime
+            file_raw = self._from_file()
+            if file_raw and not raw:
+                raw = file_raw
+                self.last_source = "latest.json"
+        if raw and raw != self.last_raw:
+            self.last_raw = raw
+            self.last_time = time.time()
+            return raw
+        return None
+
+    def read_file_once(self):
+        """启动时先看一眼文件：读码可能在我们起来之前就已经读到码了。"""
+        raw = self._from_file()
+        if raw:
+            self.last_raw = raw
+            self.last_source = "latest.json"
+            self.last_time = time.time()
+        return raw
+
+
 OUT_DIR = os.path.join(ROOT, "out")
 
 
@@ -390,6 +482,13 @@ def main():
     ap.add_argument("--colorcast", action="store_true", help="演示画面加灯光偏黄")
     ap.add_argument("--image", type=str, help="只处理一张图片")
     ap.add_argument("--task", type=str, help="任务码 JSON（读码程序的 latest.json）")
+    ap.add_argument("--task-live", action="store_true",
+                    help="实时接收读码程序发来的任务码（UDP 5005 + latest.json 双路）；"
+                         "一键启动脚本默认打开，读到码这边自动就变")
+    ap.add_argument("--task-udp", type=str, default=TASK_UDP_DEFAULT,
+                    help=f"监听哪个 UDP 地址（默认 {TASK_UDP_DEFAULT}；给空串关闭）")
+    ap.add_argument("--task-file", type=str, default=TASK_FILE_DEFAULT,
+                    help="兜底用的 latest.json 路径")
     ap.add_argument("--task-code", type=str, help="直接给任务码，如 156+123+516+231")
     ap.add_argument("--json", type=str, help="把这一帧的识别结果写成 JSON")
     ap.add_argument("--frames", type=int, default=0, help="跑够多少帧就退出（0=一直跑）")
@@ -416,6 +515,23 @@ def main():
             task = bd.load_task(args.task)
         except (OSError, ValueError, KeyError) as e:
             task_err = f"任务码读不出来：{e}"
+
+    # ── 实时接收读码程序发来的任务码（--task-live）──
+    # 启动时先补读一次 latest.json：读码程序可能在我们起来之前就已经读到码了。
+    receiver = None
+    if args.task_live:
+        receiver = TaskReceiver(args.task_udp, args.task_file)
+        raw0 = receiver.read_file_once()
+        if raw0 and task is None:
+            try:
+                task = bd.parse_taskcode(raw0)          # 补读到的也当正式任务码
+                task_err = None
+                print(f"[任务码] 启动时补读到：{raw0}")
+            except ValueError as e:
+                task_err = str(e)
+        where = args.task_udp or "关闭"
+        print(f"[任务码] 实时接收已开：UDP {where} + {os.path.basename(args.task_file)} 兜底")
+        print("        读码程序一确认任务码，这边自动更新，不用重启")
 
     detector = bd.BlockDetector()
     undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
@@ -465,6 +581,18 @@ def main():
                     print("[警告] 这一帧没读到，跳过")
                     continue
 
+            if receiver is not None:             # 每帧看一眼有没有新任务码（很便宜）
+                raw = receiver.poll()
+                if raw:
+                    try:
+                        task = bd.parse_taskcode(raw)
+                        task_err = None
+                        when = time.strftime("%H:%M:%S", time.localtime(receiver.last_time))
+                        print(f"[任务码] 实时收到 {raw}  ← {receiver.last_source} {when}")
+                    except ValueError as e:          # 读串了/校验不过：保留旧任务码
+                        task_err = str(e)
+                        print(f"[任务码] 收到但解析不过：{raw} —— {e}")
+
             if undistorter is not None:          # 先把镜头畸变拉直，转盘才是正圆
                 frame = undistorter.apply(frame)
 
@@ -480,8 +608,14 @@ def main():
             if frozen and last_vis is not None:
                 vis = last_vis                            # 定帧：画面不再刷新
             else:
+                note = None
+                if frozen:
+                    note = "已定帧（空格解除）"
+                elif receiver is not None and receiver.last_raw:
+                    when = time.strftime("%H:%M:%S", time.localtime(receiver.last_time))
+                    note = f"任务码来源：{receiver.last_source} {when}"   # 一眼看出是不是实时来的
                 panel = draw_panel(task, blocks, fps, ms_used, info.get("radius", 0),
-                                   note="已定帧（空格解除）" if frozen else None)
+                                   note=note)
                 vis = compose(left, panel)
                 last_vis, last_blocks, last_task = vis, blocks, task
 

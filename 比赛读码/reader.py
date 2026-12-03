@@ -12,6 +12,7 @@
 """
 import json
 import os
+import socket
 import re
 import sys
 import time
@@ -287,6 +288,31 @@ class RaceQRReader:
                 f"超预算放弃 {self.skipped} 帧 | 级别分布 {dict(self.stats) or '无'}")
 
 
+# 任务码默认广播到本机这个 UDP 端口；识物程序就听这个端口，做到"读到即传过去"。
+TASK_UDP_DEFAULT = "127.0.0.1:5005"
+
+
+def publish_task(rec: dict, target: str = TASK_UDP_DEFAULT) -> bool:
+    """把刚确认的任务码广播出去（本机 UDP，一个数据报就够）。
+
+    为什么用 UDP 而不是文件？文件要轮询，慢半拍；UDP 是"一到就通知"。
+    为什么不直接用 ROS 2？比赛时两颗摄像头的那两个程序不需要 ROS 那一整套，
+    一行业余 UDP 就够，而且没有 ROS 环境也能跑（ROS 那条路另见 比赛集成/qr_ros2_node.py）。
+    没人监听也不要紧：sendto 到本机没人收只会返回，不会报错。
+    """
+    try:
+        host, port = target.rsplit(":", 1)
+        payload = json.dumps({"type": "task_code", "text": rec.get("text"),
+                              "task": rec.get("task"), "time": rec.get("time")},
+                             ensure_ascii=False).encode("utf-8")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.sendto(payload, (host or "127.0.0.1", int(port)))
+        return True
+    except Exception:
+        return False
+
+
 def save_read(out_dir: str, result: ReadResult, frame: np.ndarray,
               frozen_frame: Optional[np.ndarray] = None) -> dict:
     """把一次成功的读码存盘（快照 + 对齐图 + JSON/CSV 一行），返回记录。"""
@@ -312,8 +338,14 @@ def save_read(out_dir: str, result: ReadResult, frame: np.ndarray,
     cv2.imwrite(os.path.join(out_dir, f"aligned_bin_{ts}.png"), result.warped_bin)
     with open(os.path.join(out_dir, "read_log.csv"), "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    with open(os.path.join(out_dir, "latest.json"), "w", encoding="utf-8") as f:
+    # latest.json 先写临时文件再改名：识物程序随时可能在读它，
+    # 直接覆盖会出现"读到一半的半个 JSON"。
+    latest = os.path.join(out_dir, "latest.json")
+    tmp = latest + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rec, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, latest)
+    publish_task(rec)                     # 即时通知识物程序（收不到还有 latest.json 兜底）
     return rec
 
 

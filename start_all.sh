@@ -39,7 +39,7 @@ GAP=4               # 窗口之间的缝隙
 # ══════════════════════════ 程序清单（新程序加这里）══════════════════════════
 PROGRAMS=(
   "qr|比赛读码|run_camera.py|--undistort"
-  "vision|比赛识物|run_camera.py|--undistort"
+  "vision|比赛识物|run_camera.py|--undistort --task-live"   # --task-live：实时接收读码结果
 )
 
 # ── 颜色 ──
