@@ -75,7 +75,10 @@ class TaskReceiver:
             try:
                 host, port = udp.rsplit(":", 1)
                 self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                # 故意不设 SO_REUSEADDR：实测在 Linux 上两个 UDP socket 都开它时，
+                # 双方 bind 都会"成功"，但只有后绑定的那个收得到包 —— 先启动的那个
+                # 会静默收不到任何任务码（最难查的那种 bug）。不开的话第二个会直接
+                # 报 EADDRINUSE，于是它老老实实退回 latest.json 兜底，两个都能用。
                 self.sock.bind((host if host not in ("", "*") else "0.0.0.0", int(port)))
                 self.sock.setblocking(False)          # 不能卡住主循环
                 self.port = int(port)
@@ -529,7 +532,7 @@ def main():
                 print(f"[任务码] 启动时补读到：{raw0}")
             except ValueError as e:
                 task_err = str(e)
-        where = args.task_udp or "关闭"
+        where = args.task_udp if receiver.sock is not None else "未监听"
         print(f"[任务码] 实时接收已开：UDP {where} + {os.path.basename(args.task_file)} 兜底")
         print("        读码程序一确认任务码，这边自动更新，不用重启")
 
