@@ -186,7 +186,11 @@ def read_capabilities(path):
         fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
         blob = bytes(buf)
         card = blob[16:48].split(b"\0")[0].decode(errors="replace")
-        caps = struct.unpack("<I", blob[84:88])[0]
+        # 读 device_caps（88）而不是 capabilities（84）：后者是整个设备的能力，
+        # 元数据节点 /dev/video1、video3 也会报 VIDEO_CAPTURE，光看它会把它们当摄像头。
+        caps = struct.unpack("<I", blob[88:92])[0]
+        if caps == 0:            # 老驱动不填 device_caps，退回设备级 capabilities
+            caps = struct.unpack("<I", blob[84:88])[0]
         return card, caps
     except OSError:
         return None, 0

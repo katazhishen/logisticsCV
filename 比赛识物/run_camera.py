@@ -156,12 +156,21 @@ class CameraSource:
             src = int(index)
         # 显式用 V4L2：不指定时 OpenCV 会挑 GStreamer，
         # 而 GStreamer 会按摄像头默认分辨率（1280x720）出图并忽略下面的 set()
-        self.cap = cv2.VideoCapture(src, cv2.CAP_V4L2)
-        if not self.cap.isOpened():
-            self.cap.release()
-            self.cap = cv2.VideoCapture(src)     # 兜底：某些平台没 V4L2
-        if not self.cap.isOpened():
-            raise RuntimeError(f"打不开摄像头 {src}")
+        # 打开本身也要重试：另一颗摄像头刚被释放、或本程序刚枚举过一遍时，
+        # UVC 驱动会有几百毫秒"忙"，一次 isOpened() 失败就抛异常会让一键启动偶发少一个窗口。
+        self.cap = None
+        for _ in range(4):
+            cap = cv2.VideoCapture(src, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(src)      # 兜底：某些平台没有 V4L2
+            if cap.isOpened():
+                self.cap = cap
+                break
+            cap.release()
+            time.sleep(0.2)
+        if self.cap is None:
+            raise RuntimeError(f"打不开摄像头 {src}（是不是被另一个程序占着？两颗摄像头别用同一颗）")
         # 先要 MJPG：两颗 USB 摄像头同时开时，未压缩的 YUYV 会把 USB2 带宽撑爆
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -293,7 +302,14 @@ def _cam_name_and_caps(path):
         fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
         blob = bytes(buf)
         card = blob[16:48].split(b"\0")[0].decode(errors="replace")
-        return card, struct.unpack("<I", blob[84:88])[0]
+        # v4l2_capability 结构：card[16:48] / bus_info[48:80] / version[80:84]
+        #                        capabilities[84:88] / **device_caps[88:92]**
+        # 必须读 device_caps —— capabilities 是整个设备的能力，元数据节点
+        # (/dev/video1、video3) 也会报 VIDEO_CAPTURE，光看它会把它们当摄像头。
+        caps = struct.unpack("<I", blob[88:92])[0]
+        if caps == 0:            # 老驱动不填 device_caps，退回设备级 capabilities
+            caps = struct.unpack("<I", blob[84:88])[0]
+        return card, caps
     except OSError:
         return None, 0
     finally:
