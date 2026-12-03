@@ -225,6 +225,9 @@ def enumerate_cameras(width=640, height=480):
             continue
         cap = open_camera(path, width, height)
         if cap is None:
+            # 打不开多半是"另一个程序正在用这颗摄像头"。设备依然要列出来 ——
+            # 否则按名字分工（cameras.json）会找不到它，失败原因也会被误导成"没有这个摄像头"。
+            devices[path] = f"{short_name(card)} @占用中"
             continue
         real_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         real_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -649,6 +652,17 @@ def main():
         current_camera = target
         print(f"[摄像头] 已切换到 {target}: {camera_list[target]}")
 
+    # 滑块有个坑：cv2.createTrackbar 一建好，Qt 就会用位置 0 回调一次 —— 那不是用户操作，
+    # 却会真的把摄像头切到 cameras[0]。实测过：一键启动时读码版把 C100 抢走，
+    # 识物版就打不开了。所以建好后的 0.6 秒内的回调一律忽略。
+    tb_ready_at = [float("inf")]
+
+    def on_trackbar(position):
+        if time.perf_counter() < tb_ready_at[0]:
+            return
+        switch_camera(position)
+
+    trackbar_ok = False
     if show_window and available_indices:
         try:
             start_pos = available_indices.index(current_camera)
@@ -656,7 +670,10 @@ def main():
             start_pos = 0
         try:
             cv2.createTrackbar("Camera", win_name, start_pos, len(available_indices) - 1,
-                               switch_camera)
+                               on_trackbar)
+            cv2.setTrackbarPos("Camera", win_name, start_pos)
+            tb_ready_at[0] = time.perf_counter() + 0.6
+            trackbar_ok = True
         except cv2.error as e:       # 没有 trackbar 也能用：--cam 指定编号一样切换
             print(f"[提示] 摄像头切换滑块没建起来（{e}）；用 --cam N 指定编号即可")
 

@@ -321,8 +321,13 @@ def list_cameras(width=None, height=None):
             continue                     # 元数据节点没有 VIDEO_CAPTURE，直接跳过
         cap = cv2.VideoCapture(path, cv2.CAP_V4L2)
         if not cap.isOpened():
+            cap.release()
             cap = cv2.VideoCapture(path)
         if not cap.isOpened():
+            cap.release()
+            # 打不开多半是"另一个程序正在用"。设备照样要列出来，否则按名字分工
+            # （cameras.json）会找不到它，报错会误导成"没有这个摄像头"。
+            out[path] = f"{_short_name(card)} @占用中"
             continue
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
