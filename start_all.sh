@@ -11,6 +11,8 @@
 #      ./start_all.sh --stop       全停
 #      ./start_all.sh --no-window  全部无窗口跑（自测/无人值守）
 #      ./start_all.sh --scale 0.5  强制指定缩放
+#      ./start_all.sh --layout stack   两个窗口完全不重叠（各自小一点）
+#      ./start_all.sh --layout big     每个窗口占 3/4 屏，斜着错开（默认）
 #      ./start_all.sh --dry-run    只打印要执行的命令，不真跑
 #
 #  ⭐ 以后新写的程序，只在下面 PROGRAMS 表里加一行就行，别的都不用改。
@@ -93,7 +95,32 @@ layout_cols() {
 # 给第 i 个窗口（0 起）算出 "X,Y,SCALE"
 layout_cell() {
   local idx=$1 n=$2 scr_w=$3 scr_h=$4 force_scale=$5
-  local cols rows cell_w cell_h scale
+  local cols rows cell_w cell_h scale w h x y col row
+
+  # ── big：每个窗口占屏幕 3/4 宽、3/4 高，两个就斜着错开摆 ──
+  # 好处是每块都够大、字看得清；代价是两个窗口互相挡一部分（点一下就能提到前面）。
+  if [ "$LAYOUT" = "big" ]; then
+    cell_w=$(( scr_w * 3 / 4 ))
+    cell_h=$(( scr_h * 3 / 4 - TITLE_H ))
+    scale="$(awk -v cw="$cell_w" -v ch="$cell_h" -v ww="$WIN_W" -v wh="$WIN_H" 'BEGIN{
+        s = cw / ww; t = ch / wh; if (t < s) s = t; if (s > 1.0) s = 1.0; if (s < 0.1) s = 0.1;
+        printf "%.3f", s }')"
+    [ "$force_scale" != "0" ] && scale="$force_scale"
+    w="$(awk -v w="$WIN_W" -v s="$scale" 'BEGIN{printf "%d", w*s}')"
+    h="$(awk -v h="$WIN_H" -v s="$scale" 'BEGIN{printf "%d", h*s}')"
+    if [ "$n" -le 1 ]; then
+      x=$(( (scr_w - w) / 2 )); y=$(( (scr_h - h - TITLE_H) / 2 ))
+    else
+      x=$(( (scr_w - w) * idx / (n - 1) ))
+      y=$(( (scr_h - h - TITLE_H) * idx / (n - 1) ))
+    fi
+    [ "$x" -lt 0 ] && x=0
+    [ "$y" -lt 0 ] && y=0
+    echo "$x,$y,$scale"
+    return
+  fi
+
+  # ── stack：竖着/网格排，保证谁也不挡谁（窗口会小一些）──
   cols="$(layout_cols "$n")"
   rows=$(( (n + cols - 1) / cols ))
   cell_w=$(( (scr_w - (cols + 1) * GAP) / cols ))
@@ -104,7 +131,6 @@ layout_cell() {
       printf "%.3f", s }')"
   [ "$force_scale" != "0" ] && scale="$force_scale"
 
-  local w h x y col row
   w="$(awk -v w="$WIN_W" -v s="$scale" 'BEGIN{printf "%d", w*s}')"
   h="$(awk -v h="$WIN_H" -v s="$scale" 'BEGIN{printf "%d", h*s}')"
   col=$(( idx % cols ))
@@ -119,6 +145,7 @@ layout_cell() {
 
 # ────────────────────────── 主流程 ──────────────────────────
 MODE_ALL=0
+LAYOUT="big"          # big=每个窗口 3/4 屏、斜着错开；stack=谁也不挡谁
 PICKED=()
 NO_WINDOW=0
 FORCE_SCALE=0
@@ -131,6 +158,7 @@ while [ $# -gt 0 ]; do
     --no-window) NO_WINDOW=1 ;;
     --dry-run)   DRY=1 ;;
     --scale)     FORCE_SCALE="${2:-0}"; shift ;;
+    --layout)    LAYOUT="${2:-big}"; shift ;;
     -h|--help)   sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)          die "不认识的参数：$1（--help 看用法）" ;;
     *)           PICKED+=("$1") ;;

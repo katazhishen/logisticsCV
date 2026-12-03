@@ -468,6 +468,11 @@ def main():
                 last_vis, last_blocks, last_task = vis, blocks, task
 
             if not args.no_window:
+                # 必须在喂给 imshow 之前自己用 INTER_AREA 缩小：
+                # 直接 imshow 全尺寸再让 Qt 缩到窗口大小，是"先丢采样再插值"，字会糊。
+                if disp_scale < 0.999:
+                    vis = cv2.resize(vis, None, fx=disp_scale, fy=disp_scale,
+                                     interpolation=cv2.INTER_AREA)
                 cv2.imshow(WIN, vis)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
