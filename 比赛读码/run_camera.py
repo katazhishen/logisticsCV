@@ -241,8 +241,11 @@ def open_camera(source, width=640, height=480):
     # 而 GStreamer 会按摄像头默认分辨率（这里 1280x720）出图，并且无视下面的 set() ——
     # 实测同一台摄像头：GStreamer 给 1280x720，V4L2 才给我们要的 640x480。
     cap = cv2.VideoCapture(str(source), cv2.CAP_V4L2)
+    # 先要 MJPG：两颗 USB 摄像头同时开时，未压缩 YUYV 会把 USB2 带宽撑爆
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, 30)
     if not cap.isOpened():
         cap.release()
         return None

@@ -162,9 +162,19 @@ class CameraSource:
             self.cap = cv2.VideoCapture(src)     # 兜底：某些平台没 V4L2
         if not self.cap.isOpened():
             raise RuntimeError(f"打不开摄像头 {src}")
+        # 先要 MJPG：两颗 USB 摄像头同时开时，未压缩的 YUYV 会把 USB2 带宽撑爆
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # 只留最新一帧，避免画面延迟越攒越多
+        # UVC 摄像头刚打开时头几帧常失败（另一颗摄像头刚释放时更明显）——
+        # 只读一次就判死会让"一键启动"偶发少一个窗口，这里重试。
+        for _ in range(6):
+            okprobe, _ = self.cap.read()
+            if okprobe:
+                return
+            time.sleep(0.1)
 
     def read(self):
         return self.cap.read()

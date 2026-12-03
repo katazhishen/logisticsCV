@@ -214,7 +214,7 @@ for i in $(seq 0 $((N - 1))); do
   name="${SEL_NAME[$i]}"; dir="${SEL_DIR[$i]}"; script="${SEL_SCRIPT[$i]}"; extra="${SEL_ARGS[$i]}"
   IFS=',' read -r wx wy scale <<< "$(layout_cell "$i" "$N" "$SCR_W" "$SCR_H" "$FORCE_SCALE")"
 
-  cmd=("$PY" "$script")
+  cmd=("$PY" -u "$script")   # -u：不缓冲，日志才看得见实时输出
   if [ "$NO_WINDOW" -eq 1 ]; then
     cmd+=(--no-window)
   else
