@@ -288,13 +288,15 @@ class RaceQRReader:
                 f"超预算放弃 {self.skipped} 帧 | 级别分布 {dict(self.stats) or '无'}")
 
 
-# 任务码默认广播到本机这个 UDP 端口；识物程序就听这个端口，做到"读到即传过去"。
+# 任务码默认推送到本机这个 UDP 端口；识物程序就听这个端口，做到"读到即传过去"。
 TASK_UDP_DEFAULT = "127.0.0.1:5005"
 
 
 def publish_task(rec: dict, target: str = TASK_UDP_DEFAULT) -> bool:
-    """把刚确认的任务码广播出去（本机 UDP，一个数据报就够）。
+    """把刚确认的任务码推送给识物程序（本机 UDP 单播，一个数据报就够）。
 
+    注意用词：这叫"UDP 单播"（unicast，发给 127.0.0.1 这一个地址），
+    不是"网络广播"（broadcast，发给 255.255.255.255 那种）。
     为什么用 UDP 而不是文件？文件要轮询，慢半拍；UDP 是"一到就通知"。
     为什么不直接用 ROS 2？比赛时两颗摄像头的那两个程序不需要 ROS 那一整套，
     一行业余 UDP 就够，而且没有 ROS 环境也能跑（ROS 那条路另见 比赛集成/qr_ros2_node.py）。
@@ -306,7 +308,6 @@ def publish_task(rec: dict, target: str = TASK_UDP_DEFAULT) -> bool:
                               "task": rec.get("task"), "time": rec.get("time")},
                              ensure_ascii=False).encode("utf-8")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.sendto(payload, (host or "127.0.0.1", int(port)))
         return True
     except Exception:

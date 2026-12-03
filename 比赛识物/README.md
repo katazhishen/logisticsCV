@@ -192,7 +192,7 @@ python run_camera.py --cam /dev/video4                  # 强行指定
 # 识物程序：开实时接收
 python run_camera.py --cam 0 --task-live
 
-# 另一边读码程序正常跑，它一确认任务码就会广播过来
+# 另一边读码程序正常跑，它一确认任务码就会推送过来
 python ../比赛读码/run_camera.py --cam 0
 ```
 
@@ -202,7 +202,7 @@ python ../比赛读码/run_camera.py --cam 0
 
 | 路径 | 机制 | 什么时候起作用 |
 |---|---|---|
-| ① UDP `127.0.0.1:5005` | 读码程序确认任务码时，`publish_task()` 发一个 JSON 数据报 | 毫秒级到达，正常情况都靠它 |
+| ① UDP `127.0.0.1:5005` | 读码程序确认任务码时，`publish_task()` 往本机这个端口发一个 JSON 数据报（**UDP 单播**，不是网络广播） | 毫秒级到达，正常情况都靠它 |
 | ② 轮询 `../比赛读码/out/latest.json` 的修改时间 | 读码程序落盘时**原子写**（先写 `.tmp` 再 `os.replace`） | 识物程序启动晚、错过那条 UDP 时补上 |
 
 - 不需要 ROS 2：两个程序都在同一台树莓派上，一个 UDP 包就够了；ROS 那条路（`比赛集成/qr_ros2_node.py` 发 `/task_code`）留给以后上 Nav2 时用。

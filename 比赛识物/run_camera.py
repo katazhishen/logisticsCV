@@ -52,7 +52,7 @@ import viz
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# 读码程序把任务码广播到本机这个 UDP 端口（见 比赛读码/reader.py 的 publish_task）
+# 读码程序把任务码推送到本机这个 UDP 端口（见 比赛读码/reader.py 的 publish_task）
 TASK_UDP_DEFAULT = "127.0.0.1:5005"
 # 没开 UDP 时的兜底文件：读码程序确认任务码时也会写一份
 TASK_FILE_DEFAULT = os.path.join(os.path.dirname(ROOT), "比赛读码", "out", "latest.json")
