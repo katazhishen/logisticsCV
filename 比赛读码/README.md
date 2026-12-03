@@ -229,6 +229,9 @@ python run_camera.py --list-cameras                  # 看分工表 + 现在插�
 
 ## 6. 输出给车用的数据
 
+> **每轮开赛从零开始**：程序启动时会把上一次留下的 `out/latest.json` 归档成
+> `out/latest_prev_HHMMSS.json`，本轮重新从"还没读到码"开始 —— 屏幕上不会挂着上一轮的码。
+>
 > **读到就自动广播**：每次确认任务码，`save_read()` 除了写 `latest.json`，还会往本机
 > UDP `127.0.0.1:5005` 发一个数据报（`publish_task()`）。识物程序用 `--task-live`
 > 就能实时接到，不用轮询文件、也不需要 ROS。端口可以用环境变量 `TASK_UDP=1.2.3.4:6000` 改。

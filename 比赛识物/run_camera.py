@@ -333,8 +333,9 @@ def draw_panel(task, blocks, fps, ms_used, plate_r, note=None):
         lines.append(("第一批 " + " → ".join(task["batch1"]), 18, C_GOOD))
         lines.append(("第二批 " + " → ".join(task["batch2"]), 18, C_GOOD))
     else:
-        lines.append(("没有任务码（只看颜色）", 18, C_WARN))
-        lines.append(("用 --task 或 --task-code 传入", 16, C_DIM))
+        lines.append(("还没读到任务码", 18, C_WARN))
+        lines.append(("读码程序读到后自动更新", 16, C_DIM))
+        lines.append(("（这一轮不看上一次留下的）", 14, C_DIM))
 
     lines.append(("─" * 16, 14, C_DIM))
     lines.append((f"画面物料 {len(blocks)} 个", 20, C_TITLE))
@@ -488,6 +489,9 @@ def main():
     ap.add_argument("--task-live", action="store_true",
                     help="实时接收读码程序发来的任务码（UDP 5005 + latest.json 双路）；"
                          "一键启动脚本默认打开，读到码这边自动就变")
+    ap.add_argument("--task-resume", action="store_true",
+                    help="启动时把上一次留下的 latest.json 当成有效任务码（默认关："
+                         "每轮开赛都从『还没读到码』开始，避免屏幕挂着上一轮的码）")
     ap.add_argument("--task-udp", type=str, default=TASK_UDP_DEFAULT,
                     help=f"监听哪个 UDP 地址（默认 {TASK_UDP_DEFAULT}；给空串关闭）")
     ap.add_argument("--task-file", type=str, default=TASK_FILE_DEFAULT,
@@ -524,7 +528,11 @@ def main():
     receiver = None
     if args.task_live:
         receiver = TaskReceiver(args.task_udp, args.task_file)
-        raw0 = receiver.read_file_once()
+        # 默认**不**把上一次运行留下的 latest.json 当成有效任务码：
+        # 每轮开赛都应该是"还没读到码"，否则屏幕上会挂着上一轮比赛的任务单，
+        # 一眼看不出这是新的还是旧的（比赛里这是要出事的）。
+        # 需要续用旧码时显式加 --task-resume。
+        raw0 = receiver.read_file_once() if args.task_resume else None
         if raw0 and task is None:
             try:
                 task = bd.parse_taskcode(raw0)          # 补读到的也当正式任务码

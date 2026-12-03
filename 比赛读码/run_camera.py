@@ -526,6 +526,20 @@ def main():
         print("用法：--cam 0 / --cam /dev/video4 都可以；窗口里按 c、[、] 轮换，数字键选第几个")
         return 0
 
+    # ── 每一轮开赛都从"还没读到码"开始 ──
+    # 把上一次运行留下的 latest.json 归档掉（不是删，留着排查用）。
+    # 这样：① 屏幕上不会挂着上一轮的码；② 识物程序的兜底文件不会读到旧内容；
+    #       ③ 赛后想翻上一轮读到什么，还在 out/ 里。
+    stale = os.path.join(OUT_DIR, "latest.json")
+    if os.path.isfile(stale):
+        archived = os.path.join(OUT_DIR, f"latest_prev_{time.strftime('%H%M%S')}.json")
+        try:
+            os.replace(stale, archived)          # 改名而不是删除，历史还在
+            print(f"[清理] 上一次的 latest.json 已归档为 {os.path.basename(archived)}")
+            print("        本轮从『还没读到码』开始")
+        except OSError as e:
+            print(f"[清理] 旧 latest.json 归档失败（{e}），继续运行")
+
     reader = RaceQRReader(budget_ms=args.budget)
     undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
     streak = deque(maxlen=8)
