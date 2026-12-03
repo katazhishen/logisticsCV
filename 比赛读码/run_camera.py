@@ -502,6 +502,9 @@ def main():
                     help="窗口显示缩放（0=按屏幕自动，1=原始大小）")
     ap.add_argument("--window-pos", type=str, default="",
                     help="窗口左上角坐标，如 \"0,0\"（一键启动脚本用它摆窗口）")
+    ap.add_argument("--no-trackbar", action="store_true",
+                    help="不建摄像头切换滑块（滑块会占掉窗口 20px 并让画面被二次拉伸，"
+                         "小屏上一键启动默认关掉；切换摄像头用键盘 c/[ ]/数字）")
     ap.add_argument("--undistort", nargs="?", const="", default=None, metavar="参数文件",
                     help="用 camera_calib 的标定参数修正镜头畸变（不带值=用 ../camera_calib/camera_params.npz）")
     args = ap.parse_args()
@@ -667,7 +670,7 @@ def main():
         switch_camera(position)
 
     trackbar_ok = False
-    if show_window and available_indices:
+    if show_window and available_indices and not args.no_trackbar:
         try:
             start_pos = available_indices.index(current_camera)
         except ValueError:

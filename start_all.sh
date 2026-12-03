@@ -159,6 +159,7 @@ while [ $# -gt 0 ]; do
     --dry-run)   DRY=1 ;;
     --scale)     FORCE_SCALE="${2:-0}"; shift ;;
     --layout)    LAYOUT="${2:-big}"; shift ;;
+    --trackbar)  TRACKBAR=1 ;;
     -h|--help)   sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)          die "不认识的参数：$1（--help 看用法）" ;;
     *)           PICKED+=("$1") ;;
@@ -247,6 +248,12 @@ for i in $(seq 0 $((N - 1))); do
     cmd+=(--no-window)
   else
     cmd+=(--scale "$scale" --window-pos "$wx,$wy")
+    # 摄像头切换滑块会吃掉窗口约 20px 高，还会让画面被 OpenCV 二次拉伸 ——
+    # 小屏上这就是"字发糊"的来源之一。一键启动时摄像头由分工表自动选，用不上滑块。
+    # 只有程序自己认识 --no-trackbar 时才加（识物版没有滑块，加了会报参数错误）。
+    if [ "${TRACKBAR:-0}" -eq 0 ] && grep -q -- "--no-trackbar" "$HERE/$dir/$script" 2>/dev/null; then
+      cmd+=(--no-trackbar)
+    fi
   fi
   # 额外参数（如 --undistort）拆开
   for a in $extra; do cmd+=("$a"); done
