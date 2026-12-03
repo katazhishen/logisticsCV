@@ -490,6 +490,8 @@ def main():
     ap.add_argument("--no-window", action="store_true", help="不弹窗（无显示器自测用）")
     ap.add_argument("--scale", type=float, default=0,
                     help="窗口显示缩放（0=按屏幕自动，1=原始大小）")
+    ap.add_argument("--window-pos", type=str, default="",
+                    help="窗口左上角坐标，如 \"0,0\"（一键启动脚本用它摆窗口）")
     ap.add_argument("--undistort", nargs="?", const="", default=None, metavar="参数文件",
                     help="用 camera_calib 的标定参数修正镜头畸变（不带值=用 ../camera_calib/camera_params.npz）")
     args = ap.parse_args()
@@ -615,7 +617,10 @@ def main():
         cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
         try:
             cv2.setWindowTitle(win_name, win_title)
-            cv2.resizeWindow(win_name, int(WIN_W * disp_scale), int(WIN_H * disp_scale))
+            cv2.resizeWindow(win_name, max(1, int(WIN_W * disp_scale)), max(1, int(WIN_H * disp_scale)))
+            if args.window_pos:                     # 形如 "0,0" / "0,240"
+                wx, wy = (int(v) for v in args.window_pos.split(",")[:2])
+                cv2.moveWindow(win_name, wx, wy)
         except cv2.error:
             pass
         if disp_scale < 0.999:

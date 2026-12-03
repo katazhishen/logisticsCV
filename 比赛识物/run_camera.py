@@ -109,6 +109,7 @@ def build_undistorter(spec, role=ROLE, width=None, height=None):
 VIDEO_W, VIDEO_H = 640, 480
 PANEL_W = 430
 # 窗口名用纯 ASCII（Qt 后端对中文窗口名支持不全），中文标题在下面单独设
+WIN_W, WIN_H = VIDEO_W + PANEL_W, VIDEO_H
 WIN = "BlockDetect"
 WIN_TITLE = "比赛识物  (q=quit  space=freeze  s=snapshot  r=reset)"
 
@@ -242,6 +243,24 @@ def draw_panel(task, blocks, fps, ms_used, plate_r, note=None):
     return viz.text_panel(lines, PANEL_W, VIDEO_H)
 
 
+def screen_size():
+    """探测显示器分辨率（Wayland 下通过 Xwayland 的 xrandr 问）；探测不到返回 None。"""
+    import re
+    import subprocess
+    for cmd in (["xrandr", "--current"], ["xdpyinfo"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+        except Exception:
+            continue
+        for line in (out or "").splitlines():
+            line = line.strip()
+            if "*" in line or "dimensions:" in line:
+                m = re.search(r"(\d{3,4})x(\d{3,4})", line)
+                if m:
+                    return int(m.group(1)), int(m.group(2))
+    return None
+
+
 def compose(left, right):
     """把画面和面板拼成一张窗口图。"""
     return np.hstack([left, right])
@@ -344,6 +363,10 @@ def main():
     ap.add_argument("--json", type=str, help="把这一帧的识别结果写成 JSON")
     ap.add_argument("--frames", type=int, default=0, help="跑够多少帧就退出（0=一直跑）")
     ap.add_argument("--no-window", action="store_true", help="不弹窗（远程/无人值守）")
+    ap.add_argument("--scale", type=float, default=0,
+                    help="窗口显示缩放（0=按屏幕自动；一键启动脚本会显式给 0.4~0.5）")
+    ap.add_argument("--window-pos", type=str, default="",
+                    help="窗口左上角坐标，如 \"0,240\"（一键启动脚本用它把窗口摆到屏幕不同位置）")
     ap.add_argument("--snapshot", type=str, help="退出前把最后一帧存成图片")
     ap.add_argument("--undistort", nargs="?", const="", default=None, metavar="参数文件",
                     help="用 camera_calib 的标定参数修正镜头畸变（不带值=用 ../camera_calib/camera_params.npz）")
@@ -374,12 +397,25 @@ def main():
     if not args.no_window and not os.environ.get("DISPLAY"):
         print("[提示] 没有可用的图形显示，自动切换到无窗口模式（--no-window）")
         args.no_window = True
+    # 画布 1070x480，而树莓派屏幕只有 800x480 —— 不缩放会被切掉。
+    # 一键启动脚本会显式传 --scale 和 --window-pos，把多个窗口拼满一块屏。
+    disp_scale = args.scale
+    if disp_scale <= 0:
+        scr = screen_size() if not args.no_window else None
+        disp_scale = min(1.0, scr[0] / WIN_W, scr[1] / WIN_H) if scr else 1.0
     if not args.no_window:
-        cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
+        cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)     # AUTOSIZE 不允许缩，必须 NORMAL
         try:
             cv2.setWindowTitle(WIN, WIN_TITLE)
+            cv2.resizeWindow(WIN, max(1, int(WIN_W * disp_scale)), max(1, int(WIN_H * disp_scale)))
+            if args.window_pos:                     # 形如 "0,0" / "10,240"
+                wx, wy = (int(v) for v in args.window_pos.split(",")[:2])
+                cv2.moveWindow(WIN, wx, wy)
         except cv2.error:
             pass
+        if disp_scale < 0.999:
+            print(f"[提示] 画面按 {disp_scale:.2f} 倍显示（窗口 {WIN_W}x{WIN_H} → "
+                  f"{int(WIN_W*disp_scale)}x{int(WIN_H*disp_scale)}）")
 
     frozen, frame_i, snap_i = False, 0, 0
     fps, ms_used, last_t = 0.0, 0.0, time.perf_counter()
