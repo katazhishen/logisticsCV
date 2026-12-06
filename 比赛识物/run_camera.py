@@ -45,6 +45,7 @@ _auto_display()
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw
 
 import block_detect as bd
 import make_samples as ms
@@ -237,6 +238,36 @@ class DemoSource:
 
     def release(self):
         pass
+
+
+def make_msg_frame(text, sub=""):
+    """没有摄像头时的占位画面：深色底 + 居中中文提示（窗口照常显示）。"""
+    img = np.full((VIDEO_H, VIDEO_W, 3), (32, 32, 38), np.uint8)
+    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    dr = ImageDraw.Draw(pil)
+    f = viz.font(30)
+    box = dr.textbbox((0, 0), text, font=f)
+    dr.text(((VIDEO_W - (box[2] - box[0])) // 2, VIDEO_H // 2 - 30), text,
+            font=f, fill=(255, 120, 120))
+    if sub:
+        f2 = viz.font(17)
+        b2 = dr.textbbox((0, 0), sub, font=f2)
+        dr.text(((VIDEO_W - (b2[2] - b2[0])) // 2, VIDEO_H // 2 + 16), sub,
+                font=f2, fill=(160, 160, 170))
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+
+def mark_default_camera(frame, reason=""):
+    """画面底部拉一条红幅：当前用的是默认摄像头，不是分工表指定的那颗。"""
+    h, w = frame.shape[:2]
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (0, h - 36), (w, h), (0, 0, 190), -1)
+    cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+    pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    dr = ImageDraw.Draw(pil)
+    txt = "启用默认摄像头（未找到指定摄像头）" + (f" · {reason}" if reason else "")
+    dr.text((12, h - 31), txt, font=viz.font(17), fill=(255, 255, 255))
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
 
 
 class CameraSource:
@@ -454,12 +485,14 @@ def build_source(args):
         img = cv2.imread(args.image)
         if img is None:
             raise SystemExit(f"读不到图片：{args.image}")
-        return [img], f"图片 {os.path.basename(args.image)}"
+        return [img], f"图片 {os.path.basename(args.image)}", False, ""
     if args.demo:
         colors = args.demo_colors
         src = DemoSource(colors, colorcast=(1.06, 1.0, 0.92) if args.colorcast else None)
-        return src, f"合成画面 {len(src.frames)} 帧（物料 { '/'.join(src.truth) }）"
+        return src, f"合成画面 {len(src.frames)} 帧（物料 { '/'.join(src.truth) }）", False, ""
     cam = args.cam
+    using_default = False
+    default_reason = ""
     if not cam:                                   # 没写 --cam：按分工表按名字找
         roles = _load_roles()
         picked = roles.pick_camera(args.camera_role, list_cameras()) if roles else None
@@ -468,8 +501,12 @@ def build_source(args):
             cam = picked
         else:
             want = (roles.role_config(args.camera_role).get("camera") if roles else "") or "?"
-            print(f"[分工] 没找到名字含 『{want}』 的摄像头，先用 /dev/video0（用 --cam 指定也行）")
-    return CameraSource(cam or "0", args.width, args.height), f"摄像头 {cam or 0}"
+            cam = "0"
+            using_default = True
+            default_reason = f"未找到『{want}』"
+            print(f"[分工] 没找到名字含 『{want}』 的摄像头 —— 启用默认摄像头 /dev/video0")
+            print("       （画面底部会标『启用默认摄像头』）")
+    return CameraSource(cam or "0", args.width, args.height), f"摄像头 {cam or 0}", using_default, default_reason
 
 
 def main():
@@ -546,8 +583,27 @@ def main():
 
     detector = bd.BlockDetector()
     undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
-    source, src_name = build_source(args)
+    try:
+        source, src_name, using_default, default_reason = build_source(args)
+    except RuntimeError as e:
+        # 指定的那颗打不开：按名字试其它能用的，都不行就显示占位画面
+        print(f"[摄像头] {e} —— 试试其它摄像头…")
+        source = None
+        using_default, default_reason = True, "指定摄像头打不开"
+        for fb in list_cameras():
+            try:
+                source = CameraSource(fb, args.width, args.height)
+                src_name = f"摄像头 {fb}（兜底）"
+                print(f"[摄像头] 改用 {fb}（画面底部会标『启用默认摄像头』）")
+                break
+            except RuntimeError:
+                continue
+        if source is None:
+            src_name = "没有可用摄像头"
+            print("[摄像头] 没有能打开的摄像头 —— 窗口继续显示『识别不到摄像头』")
     is_list = isinstance(source, list)
+    no_camera = source is None
+    msg_frame = make_msg_frame("识别不到摄像头", "插上摄像头后按 r 重扫") if no_camera else None
     print(f"[画面来源] {src_name}")
     print(f"[任务码] {task['raw'] if task else (task_err or '未提供')}")
 
@@ -578,19 +634,33 @@ def main():
                   f"{int(WIN_W*disp_scale)}x{int(WIN_H*disp_scale)}）")
 
     frozen, frame_i, snap_i = False, 0, 0
+    warned_resize = [False]              # 分辨率不匹配只提示一次，别每帧刷屏
     fps, ms_used, last_t = 0.0, 0.0, time.perf_counter()
     last_vis, last_blocks, last_task = None, [], task
     try:
         while True:
-            if is_list:                            # --image：只跑一遍
+            if no_camera:
+                frame = msg_frame.copy()           # 没摄像头：窗口照常显示提示
+            elif is_list:                          # --image：只跑一遍
                 if frame_i >= len(source):
                     break
                 frame = source[frame_i]
             else:
                 ok, frame = source.read()
                 if not ok:
-                    print("[警告] 这一帧没读到，跳过")
+                    print("[警告] 这一帧没读到，跳过（按 r 重扫）")
                     continue
+
+            # 兜底到 IR 摄像头时它只给 360x360；画布右侧面板是 430x480，
+            # 不缩放直接 np.hstack 会 ValueError（size 360 vs 480）。统一缩放。
+            skip_undistort = False
+            if frame is not None and (frame.shape[1] != VIDEO_W or frame.shape[0] != VIDEO_H):
+                if not warned_resize[0]:
+                    print(f"[画面] 摄像头给出 {frame.shape[1]}x{frame.shape[0]}，"
+                          f"统一缩放到 {VIDEO_W}x{VIDEO_H}（标定参数不匹配，暂不修正畸变）")
+                    warned_resize[0] = True
+                frame = cv2.resize(frame, (VIDEO_W, VIDEO_H))
+                skip_undistort = True
 
             if receiver is not None:             # 每帧看一眼有没有新任务码（很便宜）
                 raw = receiver.poll()
@@ -604,18 +674,26 @@ def main():
                         task_err = str(e)
                         print(f"[任务码] 收到但解析不过：{raw} —— {e}")
 
-            if undistorter is not None:          # 先把镜头畸变拉直，转盘才是正圆
+            if undistorter is not None and not skip_undistort:   # 先把镜头畸变拉直，转盘才是正圆
                 frame = undistorter.apply(frame)
 
             t0 = time.perf_counter()
-            blocks, info = detector.detect(frame)
-            blocks = bd.annotate_order(blocks, task)
-            ms_used = (time.perf_counter() - t0) * 1000
+            if no_camera:
+                blocks, info, ms_used = [], {}, 0.0
+            else:
+                blocks, info = detector.detect(frame)
+                blocks = bd.annotate_order(blocks, task)
+                ms_used = (time.perf_counter() - t0) * 1000
             now = time.perf_counter()
             fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)      # 指数平滑，数字不跳
             last_t = now
 
             left = draw_video(frame, blocks, info, fps, ms_used)
+            if no_camera:
+                cv2.putText(left, "NO CAMERA - press r to rescan", (8, 52),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (80, 120, 255), 1, cv2.LINE_AA)
+            elif using_default:
+                left = mark_default_camera(left, default_reason)
             if frozen and last_vis is not None:
                 vis = last_vis                            # 定帧：画面不再刷新
             else:
@@ -651,7 +729,22 @@ def main():
                     print(f"[存图] {path}")
                 elif key == ord("r"):
                     frozen = False
-                    print("[重来] 已解除定帧")
+                    if no_camera:
+                        for fb in list_cameras():
+                            try:
+                                source = CameraSource(fb, args.width, args.height)
+                                no_camera = False
+                                using_default = True
+                                default_reason = "重扫后启用"
+                                src_name = f"摄像头 {fb}（重扫）"
+                                print(f"[摄像头] 重扫成功，恢复画面：{fb}")
+                                break
+                            except RuntimeError:
+                                continue
+                        if no_camera:
+                            print("[摄像头] 重扫没找到能用的摄像头，继续显示提示")
+                    else:
+                        print("[重来] 已解除定帧")
 
             frame_i += 1
             if args.frames and frame_i >= args.frames:
@@ -659,7 +752,7 @@ def main():
     except KeyboardInterrupt:
         print("\n[中断] 收到 Ctrl+C")
     finally:
-        if not is_list:
+        if not is_list and source is not None:
             source.release()
         if not args.no_window:
             cv2.destroyAllWindows()

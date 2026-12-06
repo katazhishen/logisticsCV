@@ -360,6 +360,38 @@ def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget, locked=Fals
     return frame
 
 
+def make_msg_frame(text, sub=""):
+    """没有摄像头时的占位画面：深色底 + 居中中文提示（窗口照常显示）。"""
+    img = np.full((CAM_H, CAM_W, 3), (32, 32, 38), np.uint8)
+    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    dr = ImageDraw.Draw(pil)
+    f = _font(30)
+    box = dr.textbbox((0, 0), text, font=f)
+    dr.text(((CAM_W - (box[2] - box[0])) // 2, CAM_H // 2 - 30), text,
+            font=f, fill=(255, 120, 120))
+    if sub:
+        f2 = _font(17)
+        b2 = dr.textbbox((0, 0), sub, font=f2)
+        dr.text(((CAM_W - (b2[2] - b2[0])) // 2, CAM_H // 2 + 16), sub,
+                font=f2, fill=(160, 160, 170))
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+
+def mark_default_camera(frame, reason=""):
+    """在画面区域底部拉一条红幅：当前用的是默认摄像头，不是分工表指定的那颗。"""
+    # 红幅放在顶部 HUD（4 行约 86px）之下、底部摄像头清单之上，互不遮挡
+    y1 = 92
+    h, w = frame.shape[:2]
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (0, y1 - 34), (w, y1), (0, 0, 190), -1)
+    cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+    pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    dr = ImageDraw.Draw(pil)
+    txt = "启用默认摄像头（未找到指定摄像头）" + (f" · {reason}" if reason else "")
+    dr.text((12, y1 - 28), txt, font=_font(17), fill=(255, 255, 255))
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+
 def draw_cam_list(frame, cameras, current):
     """画面左下角列出所有摄像头，当前那个用绿色标出。
 
@@ -617,6 +649,10 @@ def main():
     cap = None
     demo_iter = None
     camera_list = []
+    using_default = False      # True = 分工表指定的摄像头没找到，用了默认那颗（画面上要标出来）
+    no_camera = False          # True = 一颗都打不开，只弹窗显示『识别不到摄像头』
+    default_reason = ""
+    msg_frame = None           # 没摄像头时的占位图，只生成一次
     role = args.camera_role                    # scan / vision
     if str(args.cam or "").isdigit():
         current_camera = f"/dev/video{int(args.cam)}"
@@ -643,8 +679,10 @@ def main():
                 args.cam = "0"
                 current_camera = "/dev/video0"
                 want = (roles.role_config(role).get("camera") if roles else "") or "?"
-                print(f"[分工] 没找到名字含 『{want}』 的摄像头（{role}），先用 /dev/video0；"
-                      f"插上后重跑，或用 --cam 指定")
+                using_default = True
+                default_reason = f"未找到『{want}』"
+                print(f"[分工] 没找到名字含 『{want}』 的摄像头（{role}）—— 启用默认摄像头 /dev/video0")
+                print("       （画面底部会标『启用默认摄像头』；插上后按 f 重扫）")
         if camera_list:
             print(f"可用摄像头 {len(camera_list)} 个（窗口里随时按 c 或 [ ] 切换，数字键直选）：")
             for position, (path, name) in enumerate(camera_list.items()):
@@ -652,22 +690,28 @@ def main():
                 print(f"  [{position}] {os.path.basename(path)} {name}{marker}")
         cap = open_camera(args.cam, args.width, args.height)
         if cap is None:
-            print(f"打不开摄像头 {current_camera}（元数据节点不能出图；"
-                  f"用 --list-cameras 看哪些能用，或换 --cam 0/2/4，或 --demo 0）")
-            if camera_list:
-                fallback = next(iter(camera_list))
-                print(f"尝试切到可用摄像头 {fallback}...")
-                cap = open_camera(fallback, args.width, args.height)
+            print(f"打不开摄像头 {current_camera} —— 试试其它摄像头…")
+            for fb in camera_list:
+                cap = open_camera(fb, args.width, args.height)
                 if cap is not None:
-                    current_camera = fallback
+                    current_camera = fb
+                    using_default = True
+                    default_reason = "指定摄像头打不开"
+                    print(f"[摄像头] 改用 {fb}（画面底部会标『启用默认摄像头』）")
+                    break
         if cap is None:
-            return 2
-        ok, _ = cap.read()
-        print(f"摄像头 {current_camera} 出图 {ok}（{camera_list.get(current_camera, '')}）")
-        if not ok:
-            print("摄像头能开但读不出帧，换 --cam 试试")
-            cap.release()
-            return 2
+            no_camera = True
+            msg_frame = make_msg_frame("识别不到摄像头", "插上摄像头后按 f 重扫")
+            print("[摄像头] 没有能打开的摄像头 —— 窗口继续显示『识别不到摄像头』，按 f 重扫")
+        else:
+            ok, _ = cap.read()
+            print(f"摄像头 {current_camera} 出图 {ok}（{camera_list.get(current_camera, '')}）")
+            if not ok:
+                cap.release()
+                cap = None
+                no_camera = True
+                msg_frame = make_msg_frame("识别不到摄像头", "摄像头断流，按 f 重扫")
+                print("[摄像头] 能开但读不出帧 —— 显示『识别不到摄像头』")
 
     # 窗口名必须用纯 ASCII：Qt 后端对中文窗口名支持不全，接着 createTrackbar
     # 会报 NULL window handler 直接崩（实测踩到）。中文标题用 setWindowTitle 单独设。
@@ -706,11 +750,11 @@ def main():
     available_indices = list(camera_list)
 
     def switch_camera(position):
-        nonlocal cap, current_camera
+        nonlocal cap, current_camera, using_default, no_camera, msg_frame
         if position < 0 or position >= len(available_indices):
             return
         target = available_indices[position]
-        if target == current_camera:
+        if target == current_camera and not no_camera:
             return
         new_cap = open_camera(target, args.width, args.height)
         if new_cap is None:
@@ -720,6 +764,9 @@ def main():
             cap.release()
         cap = new_cap
         current_camera = target
+        no_camera = False                 # 手动切走 → 恢复画面
+        msg_frame = None
+        using_default = False             # 用户明确选了这颗，撤掉"默认"红幅
         print(f"[摄像头] 已切换到 {target}: {camera_list[target]}")
 
     # 滑块有个坑：cv2.createTrackbar 一建好，Qt 就会用位置 0 回调一次 —— 那不是用户操作，
@@ -753,7 +800,9 @@ def main():
     n_done = 0
     try:
         while True:
-            if demo_iter is not None:
+            if no_camera:
+                frame = msg_frame.copy()             # 没摄像头：窗口照常显示提示
+            elif demo_iter is not None:
                 try:
                     frame = next(demo_iter)
                 except StopIteration:
@@ -762,14 +811,20 @@ def main():
             else:
                 ok, frame = cap.read()
                 if not ok:
-                    print("摄像头断流，退出")
-                    break
+                    print("摄像头断流，切换到占位画面（按 f 可重扫）")
+                    cap.release()
+                    cap = None
+                    no_camera = True
+                    msg_frame = make_msg_frame("识别不到摄像头", "摄像头断流，按 f 重扫")
+                    frame = msg_frame.copy()
             frame = cv2.resize(frame, (CAM_W, CAM_H))
             if undistorter is not None:          # 先把镜头畸变拉直，后面所有环节都在"直"的画面上做
                 frame = undistorter.apply(frame)
 
             t0 = time.perf_counter()
-            if read_locked:
+            if no_camera:
+                res, ms = None, 0.0                  # 没画面就不解码
+            elif read_locked:
                 res = last_result                    # 保留最后一次结果用于画框
                 ms = 0.0
             else:
@@ -836,14 +891,16 @@ def main():
                 display = frozen_pack["frame"].copy() if frozen_pack else frame
                 cur = frozen_pack["result"] if frozen_pack else res
                 draw_boxes(display, cur)
+            if using_default and not no_camera:
+                display = mark_default_camera(display, default_reason)
             draw_cam_list(display, camera_list, current_camera)
+            cam_info = ("cam NONE - no camera (press f to rescan)" if no_camera else
+                        (f"cam {os.path.basename(current_camera)} "
+                         f"{camera_list.get(current_camera, '')}".strip()
+                         if camera_list else "cam demo"))
             draw_hud(display, fps, ms, (cur.level if cur else "line"),
                      len(streak), args.confirm,
-                     frozen_pack is not None, args.budget,
-                     read_locked,
-                     (f"cam {os.path.basename(current_camera)} "
-                      f"{camera_list.get(current_camera, '')}".strip()
-                      if camera_list else "cam demo"))
+                     frozen_pack is not None, args.budget, read_locked, cam_info)
             if read_locked:
                 right = compose_lane_panel(lane, cur)
             else:
@@ -886,17 +943,29 @@ def main():
                     switch_camera(position)
                     cv2.setTrackbarPos("Camera", win_name, position)
                 elif ord("0") <= key <= ord("9") and available_indices:
-                    target = key - ord("0")
-                    if target in available_indices:
-                        position = available_indices.index(target)
-                        switch_camera(position)
-                        cv2.setTrackbarPos("Camera", win_name, position)
+                    digit = key - ord("0")
+                    if digit < len(available_indices):
+                        switch_camera(digit)
+                        cv2.setTrackbarPos("Camera", win_name, digit)
                     else:
-                        print(f"[摄像头] {target} 不在可用列表中")
+                        print(f"[摄像头] 序号 {digit} 超出范围（0~{len(available_indices)-1}）")
                 elif key == ord("f"):
                     # 重新扫描：USB 摄像头常常是"先插再开机"或中途才插上，
                     # 启动时那份清单就过期了。扫完顺手把滑块量程也调一下。
                     fresh = enumerate_cameras(args.width, args.height)
+                    if no_camera and fresh:
+                        # 之前一颗都没有：扫到了就立刻恢复，回到正常读码
+                        for fb in fresh:
+                            recovered = open_camera(fb, args.width, args.height)
+                            if recovered is not None:
+                                cap = recovered
+                                current_camera = fb
+                                no_camera = False
+                                msg_frame = None
+                                using_default = True
+                                default_reason = "重扫后启用"
+                                print(f"[摄像头] 重扫成功，恢复画面：{fb}")
+                                break
                     if fresh:
                         camera_list.clear()
                         camera_list.update(fresh)
