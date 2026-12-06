@@ -8,6 +8,10 @@
     /home/kata/yes/envs/OpenCV_Linux/bin/python run_camera.py --frames 40  # 自动退出（自测用）
     /home/kata/yes/envs/OpenCV_Linux/bin/python run_camera.py --image codes/taskcode_156123516231.png
 
+确认后：连续 2 帧读到同一个码 → 认定成功、写文件并推送 → 立刻停止读码，
+        窗口显示"已确认，停止读码"，此后只保留画面（留给巡线/定位用），不再占用 CPU。
+        按 r 可以重新开始一轮确认。
+
 按键：
     q / ESC  退出
     空格     手动定帧 / 解除定帧（读到码会自动定帧 5 秒）
@@ -22,6 +26,7 @@
 """
 import argparse
 import fcntl
+import json
 import os
 import struct
 import subprocess
@@ -66,6 +71,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from reader import RaceQRReader, save_read, WARP_SIZE, FOCAL_PX, CODE_W_MM  # noqa: E402
+try:
+    import lane_detect                       # 巡线定位：确认任务码之后才用
+except ImportError:
+    lane_detect = None                       # 缺文件也不影响读码本体
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT, "out")
@@ -327,15 +336,17 @@ LEVEL_ASCII = {
 }
 
 
-def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget, camera_info=""):
+def draw_hud(frame, fps, ms, level, streak, confirm, frozen, budget, locked=False,
+             camera_info=""):
     """左上角 HUD：深色底 + 三行 ASCII 信息（中文走右侧面板）。"""
     lv = LEVEL_ASCII.get(level, level or "-")
     lines = [
         (f"FPS {fps:5.1f}   decode {ms:5.1f} ms   budget {budget:.0f} ms", (235, 235, 235)),
         (f"level {lv:<11s} streak {streak}/{confirm}", (235, 235, 235)),
         (camera_info, (170, 220, 255)),
-        ("FROZEN  space=resume" if frozen else "LIVE  auto-freeze on read",
-         (60, 200, 255) if frozen else (120, 220, 120)),
+        ("*** LOCKED - QR DONE, LINE FOLLOW ONLY ***" if locked else
+         ("FROZEN  space=resume" if frozen else "LIVE  auto-freeze on read"),
+         (0, 220, 255) if locked else ((60, 200, 255) if frozen else (120, 220, 120))),
     ]
     h = 18 * len(lines) + 14
     overlay = frame.copy()
@@ -395,7 +406,38 @@ def draw_boxes(frame, result):
     return frame
 
 
-def compose_right(right, frozen_pack):
+def compose_lane_panel(lane, res):
+    """确认之后的右侧面板：任务码留作备忘，下面全是巡线定位数据。"""
+    lines = [
+        ("★ 任务码已确认，正在巡线定位 ★", 22, (0, 220, 255)),
+        ("（不再读码，CPU 全留给巡线）", 15, (0, 190, 220)),
+    ]
+    if res is not None and res.task:
+        lines.append((f"任务码 {res.task['raw']}", 20, (80, 255, 120)))
+        lines.append((res.task["summary"], 15, (200, 200, 200)))
+    lines.append(("─" * 16, 14, (90, 90, 100)))
+    if lane is None:
+        lines.append(("巡线模块没装上（lane_detect.py）", 18, (0, 160, 255)))
+    elif not lane["found"]:
+        lines.append(("没看见灰色车道", 22, (0, 160, 255)))
+        lines.append(("检查：车道是不是在画面下半部分", 15, (180, 180, 180)))
+    else:
+        off = lane["offset_mm"]
+        side = "正中" if abs(off) < 30 else ("偏右" if off < 0 else "偏左")
+        lines.append((f"车道偏差 {off:+.0f} mm  → {side}", 24, (120, 255, 120)))
+        lines.append((f"车道宽 {lane['lane_px']:.0f}px  中心 x={lane['center_x']:.0f}",
+                      16, (150, 170, 200)))
+        lines.append(("前方是十字路口" if lane["cross"] else "前方是直车道",
+                      18, (255, 200, 80) if lane["cross"] else (150, 200, 255)))
+    lines.append(("─" * 16, 14, (90, 90, 100)))
+    lines.append(("绿色横线 = 车道  黄线 = 车道中心", 14, (140, 140, 150)))
+    lines.append(("紫线 = 车头朝向（画面中心）", 14, (140, 140, 150)))
+    lines.append(("偏差写入 out/lane.json 给主控", 14, (120, 120, 120)))
+    lines.append(("按 r 重新开始读码  q 退出", 15, (120, 200, 255)))
+    return draw_text_panel(lines)
+
+
+def compose_right(right, frozen_pack, locked=False):
     """右侧列：三联对齐图 + 中文数据面板。"""
     if frozen_pack is None:
         return draw_text_panel([
@@ -438,6 +480,8 @@ def compose_right(right, frozen_pack):
     if res.task:
         t = res.task
         lines = [
+            ("★ 已确认，停止读码 ★", 22, (0, 220, 255)),
+            ("下面只做巡线 / 定位，按 r 重来", 15, (0, 190, 220)) if locked else ("", 10, (0, 0, 0)),
             (f"任务码  {t['raw']}", 26, (80, 255, 120)),
             (t["summary"], 20, (230, 230, 230)),
             (f"解码器 {res.type}  预处理『{res.level}』  {res.ms:.1f} ms", 16, (150, 170, 200)),
@@ -492,6 +536,8 @@ def main():
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--budget", type=float, default=40.0, help="单帧解码时间预算 ms")
     ap.add_argument("--confirm", type=int, default=2, help="连续 N 帧一致才算数")
+    ap.add_argument("--keep-reading", action="store_true",
+                    help="确认后仍继续读码（默认关：确认一次就永久停止，把 CPU 留给巡线）")
     ap.add_argument("--freeze-sec", type=float, default=5.0, help="自动定帧时长（秒）")
     ap.add_argument("--frames", type=int, default=0, help="处理 N 帧后自动退出（0=不限，自测用）")
     ap.add_argument("--image", type=str, default="", help="读一张图片而不是摄像头（自测用）")
@@ -544,6 +590,7 @@ def main():
     undistorter = build_undistorter(args.undistort, args.camera_role, args.width, args.height)
     streak = deque(maxlen=8)
     confirmed_text = None
+    read_locked = False          # True = 任务码已确认，停止读码（把 CPU 让给巡线）
     frozen_pack = None          # {"frame": 定帧那刻的画面, "result": ReadResult}
     frozen_until = 0.0
     last_result = None
@@ -722,9 +769,13 @@ def main():
                 frame = undistorter.apply(frame)
 
             t0 = time.perf_counter()
-            res = reader.read(frame)
-            ms = (time.perf_counter() - t0) * 1000.0
-            ms_hist.append(ms)
+            if read_locked:
+                res = last_result                    # 保留最后一次结果用于画框
+                ms = 0.0
+            else:
+                res = reader.read(frame)
+                ms = (time.perf_counter() - t0) * 1000.0
+                ms_hist.append(ms)
 
             now = time.perf_counter()
             fps_hist.append(1.0 / max(now - t_prev, 1e-6))
@@ -749,28 +800,55 @@ def main():
                     print("=" * 56)
                     rec = save_read(OUT_DIR, res, frame)
                     _ = rec
+                    if not args.keep_reading:
+                        read_locked = True           # 只认这一轮，之后不再解码
+                        print("[锁定] 已确认，停止读码 —— 画面继续显示，CPU 留给巡线/定位")
+                        print("        按 r 重新开始一轮确认")
                 if frozen_pack is None or now >= frozen_until:
                     frozen_pack = {"frame": frame.copy(), "result": res}
                     frozen_until = now + args.freeze_sec
 
             # ── 定帧到期自动恢复 ──
-            if frozen_pack is not None and now >= frozen_until:
+            if frozen_pack is not None and now >= frozen_until and not read_locked:
                 frozen_pack = None
                 confirmed_text = None
                 streak.clear()
 
             # ── 画 ──
-            display = frozen_pack["frame"].copy() if frozen_pack else frame
-            cur = frozen_pack["result"] if frozen_pack else res
-            draw_boxes(display, cur)
+            lane = None
+            if read_locked:
+                # 任务码已确认：这一帧不再解码，改做巡线定位（就是"只跑巡线"的意思）
+                if lane_detect is not None:
+                    lane = lane_detect.detect(frame)
+                    display = lane["vis"]
+                    if n_done % 10 == 0:               # 每 10 帧写一次，别疯狂刷盘
+                        with open(os.path.join(OUT_DIR, "lane.json"), "w",
+                                  encoding="utf-8") as lf:
+                            json.dump({"found": lane["found"],
+                                       "offset_mm": round(lane["offset_mm"], 1),
+                                       "lane_px": round(lane["lane_px"], 1),
+                                       "cross": lane["cross"],
+                                       "task": confirmed_text}, lf, ensure_ascii=False)
+                else:
+                    display = frame.copy()
+                cur = last_result                       # 任务码仍留在面板上备忘
+            else:
+                display = frozen_pack["frame"].copy() if frozen_pack else frame
+                cur = frozen_pack["result"] if frozen_pack else res
+                draw_boxes(display, cur)
             draw_cam_list(display, camera_list, current_camera)
-            draw_hud(display, fps, ms, (cur.level if cur else "-"),
+            draw_hud(display, fps, ms, (cur.level if cur else "line"),
                      len(streak), args.confirm,
                      frozen_pack is not None, args.budget,
+                     read_locked,
                      (f"cam {os.path.basename(current_camera)} "
                       f"{camera_list.get(current_camera, '')}".strip()
                       if camera_list else "cam demo"))
-            right = compose_right(np.zeros((PANEL_H, RIGHT_W, 3), dtype=np.uint8), frozen_pack)
+            if read_locked:
+                right = compose_lane_panel(lane, cur)
+            else:
+                right = compose_right(np.zeros((PANEL_H, RIGHT_W, 3), dtype=np.uint8),
+                                      frozen_pack, locked=False)
             canvas = np.zeros((WIN_H, WIN_W, 3), dtype=np.uint8)
             canvas[0:CAM_H, 0:CAM_W] = display
             canvas[0:PANEL_H, CAM_W:WIN_W] = right
@@ -836,7 +914,9 @@ def main():
                     else:
                         print("[摄像头] 没扫到能用的摄像头")
                 elif key == ord(" "):
-                    if frozen_pack is not None:
+                    if read_locked:
+                        print("[提示] 已锁定，按 r 才会重新开始读码")
+                    elif frozen_pack is not None:
                         frozen_pack = None
                         confirmed_text = None
                         streak.clear()
@@ -851,9 +931,12 @@ def main():
                     else:
                         print("[存盘] 当前没有识别结果，不存")
                 elif key == ord("r"):
+                    read_locked = False
                     confirmed_text = None
                     streak.clear()
                     frozen_pack = None
+                    frozen_until = 0.0
+                    print("[重置] 重新开始读码（连续 2 帧一致才锁定）")
     finally:
         if cap is not None:
             cap.release()
